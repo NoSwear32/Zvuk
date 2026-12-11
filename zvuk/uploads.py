@@ -208,12 +208,16 @@ def to_dict(r) -> dict:
         "id": r["id"], "user": r["username"], "batch": r["batch_id"], "originalName": r["original_name"],
         "size": r["size"], "suffix": r["suffix"], "duration": round(r["duration"] or 0), "bitrate": r["bitrate"],
         "tags": values, "guessed": json.loads(r["guessed"]), "hasCover": bool(r["has_cover"]),
-        "status": r["status"], "note": r["note"], "finalPath": r["final_path"], "created": r["created_at"],
+        "status": r["status"], "stage": r["stage"], "note": r["note"], "finalPath": r["final_path"], "created": r["created_at"],
         "reviewedAt": r["reviewed_at"], "reviewedBy": r["reviewed_by"],
     }
+    d["state"] = {"pending": r["stage"], "approved": "accepted"}.get(r["status"], r["status"])
     if r["status"] == "pending":
         d["target"] = target_path(values, r["suffix"])
         d["duplicates"] = duplicates(values)
+    elif r["status"] == "approved" and r["final_path"]:
+        t = db.get().execute("SELECT album_id FROM tracks WHERE path=?", (r["final_path"],)).fetchone()
+        d["albumId"] = t["album_id"] if t else None  # null until the scan has picked the file up
     return d
 
 
@@ -318,8 +322,12 @@ def approve(upload_id: str, reviewer: str, values: dict | None = None) -> dict:
     except (OSError, ValueError) as exc:
         raise UploadError(f"Could not approve: {exc}", 500)
     final = dest.relative_to(music).as_posix()
-    db.get().execute("UPDATE uploads SET status='approved', tags=?, final_path=?, reviewed_at=?, reviewed_by=? "
-                     "WHERE id=?", (json.dumps(current), final, now(), reviewer, upload_id))
+    con = db.get()
+    owner = con.execute("SELECT name FROM users WHERE id=?", (r["user_id"],)).fetchone()
+    con.execute("UPDATE uploads SET status='approved', tags=?, final_path=?, reviewed_at=?, reviewed_by=? "
+                "WHERE id=?", (json.dumps(current), final, now(), reviewer, upload_id))
+    con.execute("INSERT OR REPLACE INTO track_sources(path, added_by) VALUES (?,?)",
+                (final, (owner["name"] if owner and owner["name"] else r["username"])))
     log.info("%s approved %s -> %s", reviewer, r["original_name"], final)
     scanner.request()
     return get(upload_id)
@@ -331,6 +339,17 @@ def reject(upload_id: str, reviewer: str, note: str = "") -> dict:
     db.get().execute("UPDATE uploads SET status='rejected', note=?, reviewed_at=?, reviewed_by=? WHERE id=?",
                      ((note or "")[:500], now(), reviewer, upload_id))
     log.info("%s rejected %s", reviewer, r["original_name"])
+    return get(upload_id)
+
+
+STAGES = ("awaiting", "checking", "working")
+
+
+def set_stage(upload_id: str, stage: str) -> dict:
+    if stage not in STAGES:
+        raise UploadError("Stage must be awaiting, checking or working")
+    _pending(upload_id)
+    db.get().execute("UPDATE uploads SET stage=? WHERE id=?", (stage, upload_id))
     return get(upload_id)
 
 

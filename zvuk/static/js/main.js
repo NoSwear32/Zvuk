@@ -10,7 +10,7 @@ const root = document.getElementById('app');
 
 // ---------------------------------------------------------------- login
 function card(...children) {
-  const form = h('form', { class: 'login-card' }, h('h1', {}, h('img', { src: '/static/icon.svg', alt: '' }), 'Zvuk'), ...children);
+  const form = h('form', { class: 'login-card' }, h('h1', {}, h('img', { src: '/static/img/logo.png', alt: 'Zvuk' })), ...children);
   root.className = '';
   root.replaceChildren(h('div', { class: 'login-wrap' }, form));
   return form;
@@ -157,8 +157,7 @@ async function route() {
   const m = match(path);
   const view = document.getElementById('view');
   const token = ++renderToken;
-  document.querySelector('.layout')?.classList.remove('nav-open');
-  document.querySelectorAll('.nav a').forEach((a) => a.classList.toggle('active', !!m && a.dataset.nav === m.nav && m.nav !== ''));
+  document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', !!m && a.dataset.nav === m.nav && m.nav !== ''));
   if (!m || (m.need === 'admin' && !app.me.isAdmin) || (m.need === 'upload' && !app.me.canUpload)
     || (m.need === 'suggest' && !app.me.canSuggest)) {
     view.replaceChildren(h('div', { class: 'empty' }, icon('warning'), 'Page not found.'));
@@ -179,20 +178,7 @@ async function route() {
   }
 }
 
-// ---------------------------------------------------------------- sidebar
-function navLink(href, iconName, label, nav) {
-  return h('a', { href, dataset: { nav } }, icon(iconName), h('span', { text: label }));
-}
-
-async function refreshPlaylists() {
-  const box = document.getElementById('nav-playlists');
-  if (!box) return;
-  try {
-    const pls = list((await sub('getPlaylists')).playlists.playlist).filter((p) => !p.readonly).slice(0, 30);
-    box.replaceChildren(...pls.map((p) => h('a', { class: 'pl-link ellipsis', href: `#/playlist/${p.id}`, text: p.name })));
-  } catch (e) { /* ignore */ }
-}
-
+// ---------------------------------------------------------------- top bar and icon rail
 async function refreshBadges() {
   if (!app.me.isAdmin) return;
   try {
@@ -204,49 +190,51 @@ async function refreshBadges() {
   } catch (e) { /* ignore */ }
 }
 
-function sidebar() {
+const TABS = [['albums', 'Albums'], ['artists', 'Artists'], ['genres', 'Genres'], ['years', 'Years'], ['songs', 'Songs'], ['folders', 'Folders']];
+
+function railLink(href, iconName, label, nav, { admin = false, badgeId = null } = {}) {
+  return h('a', { href, title: label, 'aria-label': label, class: admin ? 'admin-item' : '', dataset: { nav } }, icon(iconName),
+    badgeId ? h('span', { class: 'badge hidden', id: badgeId }) : null);
+}
+
+function rail() {
   const me = app.me;
-  return h('aside', { class: 'sidebar' },
-    h('div', { class: 'brand' }, h('img', { src: '/static/icon.svg', alt: '' }), 'Zvuk'),
-    h('nav', { class: 'nav', 'aria-label': 'Main' },
-      navLink('#/', 'home', 'Home', 'home'),
-      h('h4', { text: 'Library' }),
-      navLink('#/albums', 'album', 'Albums', 'albums'),
-      navLink('#/artists', 'artist', 'Artists', 'artists'),
-      navLink('#/genres', 'genre', 'Genres', 'genres'),
-      navLink('#/years', 'calendar', 'Years', 'years'),
-      navLink('#/songs', 'note', 'Songs', 'songs'),
-      navLink('#/folders', 'folder', 'Folders', 'folders'),
-      h('h4', { text: 'You' }),
-      navLink('#/favorites', 'heart', 'Favorites', 'favorites'),
-      navLink('#/history', 'history', 'Listening history', 'history'),
-      navLink('#/playlists', 'playlist', 'Playlists', 'playlists'),
-      h('div', { id: 'nav-playlists' }),
-      me.canUpload || me.canSuggest ? h('h4', { text: 'Share' }) : null,
-      me.canUpload ? navLink('#/upload', 'upload', 'Upload music', 'upload') : null,
-      me.canSuggest ? h('a', { href: '#/suggestions', dataset: { nav: 'suggestions' } }, icon('bulb'), h('span', { text: 'Suggestions' }),
-        h('span', { class: 'badge hidden', id: 'suggest-badge' })) : null,
-      me.isAdmin ? [h('h4', { text: 'Admin' }),
-        h('a', { href: '#/admin/review', dataset: { nav: 'admin/review' } }, icon('inbox'), h('span', { text: 'Review uploads' }),
-          h('span', { class: 'badge hidden', id: 'review-badge' })),
-        navLink('#/admin/users', 'users', 'Users', 'admin/users'),
-        navLink('#/admin/library', 'refresh', 'Library & scan', 'admin/library')] : null,
-      h('h4', { text: '' }),
-      navLink('#/settings', 'settings', 'Settings & apps', 'settings')));
+  const items = [
+    railLink('#/favorites', 'heart', 'Favorites', 'favorites'),
+    railLink('#/history', 'history', 'Listening history', 'history'),
+    railLink('#/playlists', 'playlist', 'Playlists', 'playlists'),
+  ];
+  if (me.canUpload || me.canSuggest) {
+    items.push(h('span', { class: 'sep' }));
+    if (me.canUpload) items.push(railLink('#/upload', 'upload', 'Upload music', 'upload'));
+    if (me.canSuggest) items.push(railLink('#/suggestions', 'bulb', 'Suggestions', 'suggestions', { badgeId: 'suggest-badge' }));
+  }
+  if (me.isAdmin) {
+    items.push(h('span', { class: 'sep' }),
+      railLink('#/admin/review', 'inbox', 'Review uploads', 'admin/review', { admin: true, badgeId: 'review-badge' }),
+      railLink('#/admin/users', 'users', 'Users', 'admin/users', { admin: true }),
+      railLink('#/admin/library', 'refresh', 'Library & scan', 'admin/library', { admin: true }));
+  }
+  items.push(h('span', { class: 'sep' }), railLink('#/settings', 'settings', 'Settings & apps', 'settings'));
+  return h('nav', { class: 'rail', 'aria-label': 'Your music and tools' }, h('div', { class: 'rail-pill' }, ...items));
 }
 
 function topbar() {
-  const input = h('input', { id: 'search-input', class: 'input', type: 'search', placeholder: 'Search songs, albums, artists', 'aria-label': 'Search' });
+  const input = h('input', { id: 'search-input', class: 'input', type: 'search', placeholder: 'Search', 'aria-label': 'Search' });
   const go = debounce(() => {
     const v = input.value.trim();
     if (v) location.hash = `#/search?q=${encodeURIComponent(v)}`;
   }, 350);
   input.addEventListener('input', go);
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+  const cta = app.me.canUpload ? h('a', { class: 'cta', href: '#/upload' }, icon('upload'), 'Upload music')
+    : app.me.canSuggest ? h('a', { class: 'cta', href: '#/suggestions' }, icon('bulb'), 'Suggest music') : null;
   return h('header', { class: 'topbar' },
-    iconBtn('menu', 'Menu', () => document.querySelector('.layout').classList.toggle('nav-open'), 'menu-btn'),
-    h('div', { class: 'search' }, icon('search'), input),
+    h('a', { class: 'brand', href: '#/', title: 'Zvuk – home', 'aria-label': 'Zvuk, home' }, h('img', { src: '/static/img/logo.png', alt: 'Zvuk' })),
+    h('nav', { class: 'navtabs', 'aria-label': 'Library' }, TABS.map(([nav, label]) => h('a', { href: `#/${nav}`, dataset: { nav }, text: label }))),
     h('div', { class: 'spacer' }),
+    h('div', { class: 'search' }, icon('search'), input),
+    cta,
     h('a', { class: 'user-chip', href: '#/settings', title: 'Settings' }, h('span', { class: 'name', text: app.me.name }),
       h('span', { class: 'avatar', text: app.me.name.slice(0, 1) })));
 }
@@ -287,6 +275,7 @@ function playerBar(p) {
     const playing = p.playing;
     playBtn.replaceChildren(icon(playing ? 'pause' : 'play'));
     playBtn.setAttribute('aria-label', playing ? 'Pause' : 'Play');
+    document.body.classList.toggle('is-playing', playing); // the discs rotate while this is set
   };
   const paintTime = () => {
     const d = p.duration;
@@ -411,14 +400,12 @@ function start(me) {
   } else {
     app.player.me = me;
   }
-  app.playlistsChanged = refreshPlaylists;
   app.refreshBadges = refreshBadges;
   root.className = '';
-  root.replaceChildren(h('div', { class: 'layout' }, sidebar(),
-    h('main', { class: 'main' }, topbar(), h('div', { class: 'view', id: 'view' })),
+  root.replaceChildren(h('div', { class: 'layout' }, topbar(), rail(),
+    h('main', { class: 'main' }, h('div', { class: 'view', id: 'view' })),
     playerBar(app.player)),
   h('aside', { class: 'drawer', id: 'drawer', 'aria-label': 'Queue' }));
-  refreshPlaylists();
   refreshBadges();
   if (me.isAdmin && !app.badgeTimer) app.badgeTimer = setInterval(refreshBadges, 60000);
   route();

@@ -95,8 +95,31 @@ export function iconBtn(name, title, onClick, cls = '') {
 }
 
 /** Cover image with a placeholder when there is none (or it fails to load). */
-export function cover(id, size = 300, { round = false, fallback = 'album', src = null } = {}) {
-  const box = h('div', { class: `cover${round ? ' round' : ''}` });
+export const STATUS = {
+  awaiting: 'Awaiting Review', checking: 'Getting Checked', working: 'Working on it', accepted: 'Accepted', rejected: 'Rejected',
+};
+
+export function statusBadge(state) {
+  return h('span', { class: `st st-${state}`, text: STATUS[state] || state });
+}
+
+/** Albums and songs are shown as discs: the art sits under the rim image, the hub stays empty. Without art: a plain disc. */
+function disc(url) {
+  const box = h('div', { class: 'cover disc' });
+  const generic = h('img', { class: 'generic', src: '/static/img/disc-generic.png', alt: '' });
+  box.append(generic);
+  if (url) {
+    const art = h('img', { class: 'art', src: url, alt: '', loading: 'lazy', decoding: 'async' });
+    art.addEventListener('load', () => { generic.remove(); box.append(h('img', { class: 'rim', src: '/static/img/disc-rim.png', alt: '' })); });
+    art.addEventListener('error', () => art.remove());
+    box.append(art);
+  }
+  return box;
+}
+
+export function cover(id, size = 300, { round = false, fallback = 'album', src = null, square = false } = {}) {
+  if (fallback === 'album' && !round && !square) return disc(src || coverUrl(id, size));
+  const box = h('div', { class: `cover${round ? ' round' : ' square'}` });
   const ph = h('div', { class: 'ph' }, icon(fallback));
   box.append(ph);
   const url = src || coverUrl(id, size);

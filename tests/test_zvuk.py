@@ -443,17 +443,22 @@ class AccountTests(Base):
                                                 "url": "youtube.com/watch?v=abc", "comment": "pls"},
                       headers=WEB).json()
         self.assertEqual((s1["title"], s1["url"], s1["status"]),
-                         ("Kad zamirišu jorgovani", "https://youtube.com/watch?v=abc", "open"))
+                         ("Kad zamirišu jorgovani", "https://youtube.com/watch?v=abc", "awaiting"))
         bob.post("/api/suggestions", json={"title": "Other"}, headers=WEB)
         self.assertEqual([x["title"] for x in ana.get("/api/suggestions").json()], ["Kad zamirišu jorgovani"])
         self.login()
         self.assertEqual(len(self.client.get("/api/suggestions").json()), 2)
         self.assertEqual(self.client.get("/api/library").json()["openSuggestions"], 2)
-        self.assertEqual(ana.patch(f"/api/suggestions/{s1['id']}", json={"status": "added"},
+        self.assertEqual(ana.patch(f"/api/suggestions/{s1['id']}", json={"status": "accepted"},
                                    headers=WEB).status_code, 403)
-        r = self.client.patch(f"/api/suggestions/{s1['id']}", json={"status": "added"}, headers=WEB)
-        self.assertEqual(r.json()["status"], "added")
-        self.assertEqual(ana.get("/api/suggestions").json()[0]["status"], "added")
+        self.assertEqual(self.client.patch(f"/api/suggestions/{s1['id']}", json={"status": "open"},
+                                           headers=WEB).status_code, 400)
+        for status in ("checking", "working", "accepted"):
+            r = self.client.patch(f"/api/suggestions/{s1['id']}", json={"status": status}, headers=WEB)
+            self.assertEqual(r.json()["status"], status)
+        self.assertEqual(ana.get("/api/suggestions").json()[0]["status"], "accepted")
+        req = ana.get("/api/dashboard").json()["requests"]
+        self.assertEqual([(x["kind"], x["state"]) for x in req], [("suggestion", "accepted")])
         self.assertEqual(bob.delete(f"/api/suggestions/{s1['id']}", headers=WEB).status_code, 404)
         self.assertEqual(ana.delete(f"/api/suggestions/{s1['id']}", headers=WEB).status_code, 200)
         self.assertEqual(ana.get("/api/suggestions").json(), [])
@@ -633,6 +638,12 @@ class UploadTests(Base):
         song = self.sub("search3", query="krvi")["searchResult3"]["song"][0]
         self.assertEqual(song["artist"], "Zdravko Čolić")
         self.assertEqual(self.uploader.get("/api/uploads").json()[0]["status"], "approved")
+        # the song carries the uploader's name; other songs count as "from Zvuk"
+        self.assertEqual(song["zvukAddedBy"], "Ana")
+        other = self.sub("search3", query="ruza")["searchResult3"]["song"][0]
+        self.assertIsNone(other.get("zvukAddedBy"))  # null is left out
+        req = self.uploader.get("/api/dashboard").json()["requests"][0]
+        self.assertEqual((req["kind"], req["state"], req["albumId"]), ("upload", "accepted", song["albumId"]))
         # same song again -> duplicate warning, and the target name gets " (2)" on approval
         up2 = self.put(self.uploader, "dup.mp3", self.mp3_bytes(title="Ti si mi u krvi", artist="Zdravko Čolić",
                                                                 album="Ti si mi u krvi", track=3)).json()
@@ -640,6 +651,25 @@ class UploadTests(Base):
         self.assertEqual(len(up2["duplicates"]), 1)
         self.client.post(f"/api/uploads/{up2['id']}/approve", json={}, headers=WEB)
         self.assertTrue((final.parent / "03 Ti si mi u krvi (2).mp3").is_file())
+
+    def test_stages_are_admin_only_and_shown_to_uploader(self):
+        up = self.put(self.uploader, "song.mp3", self.mp3_bytes(title="X", artist="Y", album="Z")).json()["uploads"][0]
+        self.assertEqual(up["state"], "awaiting")
+        self.assertEqual(self.uploader.post(f"/api/uploads/{up['id']}/stage", json={"stage": "working"},
+                                            headers=WEB).status_code, 403)
+        self.login()
+        for stage in ("checking", "working"):
+            r = self.client.post(f"/api/uploads/{up['id']}/stage", json={"stage": stage}, headers=WEB)
+            self.assertEqual(r.json()["state"], stage)
+        self.assertEqual(self.client.post(f"/api/uploads/{up['id']}/stage", json={"stage": "accepted"},
+                                          headers=WEB).status_code, 400)
+        req = self.uploader.get("/api/dashboard").json()["requests"]
+        self.assertEqual([(x["title"], x["state"]) for x in req], [("X", "working")])
+        self.client.post(f"/api/uploads/{up['id']}/reject", json={"note": "nope"}, headers=WEB)
+        req = self.uploader.get("/api/dashboard").json()["requests"][0]
+        self.assertEqual((req["state"], req["note"]), ("rejected", "nope"))
+        self.assertEqual(self.client.post(f"/api/uploads/{up['id']}/stage", json={"stage": "checking"},
+                                          headers=WEB).status_code, 409)
 
     def test_reject_and_withdraw(self):
         up = self.put(self.uploader, "song.mp3", self.mp3_bytes(title="X", artist="Y", album="Z")).json()["uploads"][0]

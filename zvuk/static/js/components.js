@@ -152,6 +152,7 @@ export function songTable(songs, opts = {}) {
     opts.cover ? h('th', { class: 'c-cover' }) : null,
     h('th', { text: 'Title' }),
     album ? h('th', { class: 'c-album', text: 'Album' }) : null,
+    h('th', { class: 'c-src', text: 'Source' }),
     opts.extra ? h('th', { class: 'c-extra', text: opts.extraLabel || '' }) : null,
     h('th', { class: 'c-dur', text: '' }, icon('history')),
     h('th', { class: 'c-act' }));
@@ -159,7 +160,7 @@ export function songTable(songs, opts = {}) {
   const tbody = h('tbody');
   const multiDisc = opts.discs && new Set(songs.map((s) => s.discNumber || 1)).size > 1;
   let lastDisc = null;
-  const cols = 4 + (opts.cover ? 1 : 0) + (album ? 1 : 0) + (opts.extra ? 1 : 0);
+  const cols = 5 + (opts.cover ? 1 : 0) + (album ? 1 : 0) + (opts.extra ? 1 : 0);
   songs.forEach((s, i) => {
     if (multiDisc && (s.discNumber || 1) !== lastDisc) {
       lastDisc = s.discNumber || 1;
@@ -175,6 +176,7 @@ export function songTable(songs, opts = {}) {
         h('div', { class: 't-title ellipsis', text: s.title }),
         h('div', { class: 't-sub ellipsis' }, s.artistId ? link(artistHref(s.artistId), s.artist) : s.artist)),
       album ? h('td', { class: 'c-album ellipsis' }, s.albumId ? link(albumHref(s.albumId), s.album, 'muted') : s.album) : null,
+      h('td', { class: 'c-src' }, sourceTag(s)),
       opts.extra ? h('td', { class: 'c-extra ellipsis', text: opts.extra(s, i) }) : null,
       h('td', { class: 'c-dur', text: fmtTime(s.duration) }),
       h('td', { class: 'c-act' }, starButton(s, 'song'),
@@ -191,6 +193,11 @@ export function songTable(songs, opts = {}) {
   table.append(tbody);
   markPlaying(table);
   return table;
+}
+
+/** Where a song came from: the account that uploaded it, or Zvuk for everything else. */
+export function sourceTag(s) {
+  return h('span', { class: `src${s.zvukAddedBy ? ' user' : ''}`, text: s.zvukAddedBy ? `Added by ${s.zvukAddedBy}` : 'Added from Zvuk' });
 }
 
 function makeDraggable(row, index, onMove, container) {

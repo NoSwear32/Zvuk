@@ -2,11 +2,11 @@
 import { sub, api, list } from './api.js';
 import {
   h, icon, iconBtn, cover, fmtDuration, fmtDate, plural, toast, showError, confirmDialog, promptDialog,
-  dialog, showMenu,
+  dialog, showMenu, statusBadge,
 } from './ui.js';
 import {
-  app, link, artistHref, albumSongs, artistSongs, starButton, ratingStars, addToPlaylist, songTable,
-  albumCard, artistCard, playlistCard, grid, shelf, empty, section, pager,
+  app, link, albumHref, artistHref, albumSongs, artistSongs, starButton, ratingStars, addToPlaylist, songTable,
+  albumCard, artistCard, playlistCard, grid, shelf, empty, section, pager, sourceTag,
 } from './components.js';
 
 const PAGE = 60;
@@ -41,6 +41,44 @@ function stat(value, label, href = null, hot = false) {
   return href ? h('a', { class: `stat${hot ? ' hot' : ''}`, href }, ...kids) : h('div', { class: 'stat' }, ...kids);
 }
 
+function nowCard() {
+  const el = h('div', { class: 'side-card now-card' });
+  const p = app.player;
+  const paint = () => {
+    const song = p.current;
+    el.replaceChildren(h('h3', { text: 'Now playing', style: { justifySelf: 'start' } }),
+      cover(song ? song.coverArt : null, 400),
+      song ? h('div', { class: 't ellipsis' }, song.albumId ? link(albumHref(song.albumId), song.title) : song.title)
+        : h('div', { class: 'a', text: 'Nothing is playing. Pick an album to start.' }),
+      song ? h('div', { class: 'a ellipsis', text: song.artist }) : null,
+      song ? sourceTag(song) : null);
+  };
+  const onChange = () => {
+    if (!el.isConnected) { p.removeEventListener('track', onChange); return; } // the page was left
+    paint();
+  };
+  p.addEventListener('track', onChange);
+  paint();
+  return el;
+}
+
+function requestRow(r) {
+  const what = r.kind === 'upload' ? 'Upload' : 'Suggestion';
+  let action = null;
+  if (r.state === 'accepted' && r.kind === 'upload') {
+    action = r.albumId ? h('a', { class: 'btn small open', href: albumHref(r.albumId) }, icon('play'), 'Open')
+      : h('span', { class: 'req note', text: 'Being added to the library…' });
+  } else if (r.state === 'accepted') {
+    action = h('a', { class: 'btn small open', href: `#/search?q=${encodeURIComponent(`${r.artist} ${r.title}`.trim())}` }, icon('search'), 'Find in library');
+  }
+  return h('div', { class: 'req' },
+    h('div', { style: { minWidth: 0 } }, h('div', { class: 't ellipsis', text: r.artist ? `${r.artist} – ${r.title}` : r.title }),
+      h('div', { class: 's', text: `${what} · ${fmtDate(r.created)}` })),
+    statusBadge(r.state),
+    r.state === 'rejected' && r.note ? h('div', { class: 'note', text: `Reason: ${r.note}` }) : null,
+    action);
+}
+
 export async function home() {
   const [dash, newest, recent, random, pls] = await Promise.all([
     api('/dashboard'),
@@ -48,13 +86,13 @@ export async function home() {
       .then((r) => list(r.albumList2.album)).catch(() => [])),
     sub('getPlaylists').then((r) => list(r.playlists.playlist)).catch(() => []),
   ]);
-  const el = h('div', {}, h('div', { class: 'page-head' }, h('div', {},
+  const main = h('div', { style: { minWidth: 0 } }, h('div', { class: 'page-head' }, h('div', {},
     h('h1', { class: 'dash-hello', text: `${greeting()}, ${dash.name}` }),
     h('div', { class: 'sub', text: 'Here is what is happening in your music.' }))));
 
   if (dash.admin) {
     const a = dash.admin;
-    el.append(section('To do', h('div', { class: 'todo' },
+    main.append(section('To do', h('div', { class: 'todo' },
       stat(a.pendingUploads, a.pendingUploads === 1 ? 'upload to review' : 'uploads to review', '#/admin/review', a.pendingUploads > 0),
       stat(a.openSuggestions, a.openSuggestions === 1 ? 'new suggestion' : 'new suggestions', '#/suggestions', a.openSuggestions > 0),
       stat(a.pendingInvites, a.pendingInvites === 1 ? 'invite not used yet' : 'invites not used yet', '#/admin/users'),
@@ -62,29 +100,31 @@ export async function home() {
         a.scanning ? 'library scan running' : a.lastError ? 'last scan failed – open' : `songs · scanned ${a.lastScan ? fmtDate(a.lastScan) : 'not yet'}`,
         '#/admin/library', Boolean(a.lastError)))));
   }
-
-  const hours = dash.seconds / 3600;
-  el.append(section('Your listening', h('div', { class: 'stats' },
-    stat(dash.plays, dash.plays === 1 ? 'play' : 'plays', '#/history'),
-    hours >= 1 ? stat(hours >= 10 ? Math.round(hours) : hours.toFixed(1), 'hours listened', '#/history')
-      : stat(Math.round(dash.seconds / 60), 'minutes listened', '#/history'),
-    stat(dash.favorites, dash.favorites === 1 ? 'favorite' : 'favorites', '#/favorites'),
-    dash.topArtist
-      ? h('a', { class: 'stat', href: artistHref(dash.topArtist.id) }, h('b', { text: dash.topArtist.name }),
-        h('span', { text: `top artist this month · ${plural(dash.topArtist.plays, 'play')}` }))
-      : stat('–', 'top artist this month'))));
-
   if (!newest.length) {
-    el.append(empty(app.me.isAdmin
+    main.append(empty(app.me.isAdmin
       ? 'Your library is empty. Check that the music folder is mounted, then scan it under Admin → Library.'
       : 'The library is empty for now.', 'album'));
-    return el;
+  } else {
+    if (recent.length) main.append(section('Continue listening', shelf(recent, albumCard), '#/albums?type=recent'));
+    if (pls.length) main.append(section('Your playlists', shelf(pls, playlistCard), '#/playlists'));
+    main.append(section('New in the library', shelf(newest, albumCard), '#/albums?type=newest'));
+    main.append(section('Discover', shelf(random, albumCard), '#/albums?type=random'));
   }
-  if (recent.length) el.append(section('Continue listening', shelf(recent, albumCard), '#/albums?type=recent'));
-  if (pls.length) el.append(section('Your playlists', shelf(pls, playlistCard), '#/playlists'));
-  el.append(section('New in the library', shelf(newest, albumCard), '#/albums?type=newest'));
-  el.append(section('Discover', shelf(random, albumCard), '#/albums?type=random'));
-  return el;
+
+  const hours = dash.seconds / 3600;
+  const metric = (label, value, href) => h(href ? 'a' : 'div', { class: 'metric', ...(href ? { href } : {}) }, h('span', { text: label }), h('b', { text: String(value) }));
+  const side = h('aside', { class: 'home-side', 'aria-label': 'Overview' }, nowCard());
+  if (dash.requests.length) {
+    side.append(h('div', { class: 'side-card' }, h('h3', { text: 'Your requests' }), ...dash.requests.slice(0, 8).map(requestRow)));
+  }
+  side.append(h('div', { class: 'side-card' }, h('h3', { text: 'Your listening' }),
+    metric('Plays', dash.plays, '#/history'),
+    hours >= 1 ? metric('Hours listened', hours >= 10 ? Math.round(hours) : hours.toFixed(1), '#/history')
+      : metric('Minutes listened', Math.round(dash.seconds / 60), '#/history'),
+    metric('Favorites', dash.favorites, '#/favorites'),
+    dash.topArtist ? h('a', { class: 'metric', href: artistHref(dash.topArtist.id) }, h('span', { text: 'Top artist this month' }),
+      h('b', { class: 'ellipsis', text: dash.topArtist.name, style: { fontSize: '16px', maxWidth: '150px' } })) : null));
+  return h('div', { class: 'home' }, main, side);
 }
 
 // ---------------------------------------------------------------- albums

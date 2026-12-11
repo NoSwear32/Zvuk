@@ -48,12 +48,18 @@ CREATE TABLE IF NOT EXISTS suggestions (
     title TEXT NOT NULL,
     url TEXT NOT NULL DEFAULT '',
     comment TEXT NOT NULL DEFAULT '',
-    status TEXT NOT NULL DEFAULT 'open',      -- open | added | declined
+    status TEXT NOT NULL DEFAULT 'awaiting',  -- awaiting | checking | working | accepted | rejected
     created_at INTEGER NOT NULL,
     reviewed_at INTEGER,
     reviewed_by TEXT
 );
 CREATE INDEX IF NOT EXISTS suggestions_user ON suggestions(user_id, created_at);
+
+-- Which account a song in the library came from (approved uploads). Songs not listed here are "from Zvuk".
+CREATE TABLE IF NOT EXISTS track_sources (
+    path TEXT PRIMARY KEY,
+    added_by TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,
@@ -208,6 +214,7 @@ CREATE TABLE IF NOT EXISTS uploads (
     guessed TEXT NOT NULL DEFAULT '[]', -- JSON list of tag names guessed from the file name
     has_cover INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'pending',  -- pending | approved | rejected
+    stage TEXT NOT NULL DEFAULT 'awaiting',  -- while pending: awaiting | checking | working
     note TEXT NOT NULL DEFAULT '',
     final_path TEXT,
     created_at INTEGER NOT NULL,
@@ -261,6 +268,7 @@ def transaction(con: sqlite3.Connection | None = None):
 
 # Columns added after the first release: (table, column, definition). Added to older databases on start.
 _ADDED_COLUMNS = [
+    ("uploads", "stage", "TEXT NOT NULL DEFAULT 'awaiting'"),
     ("users", "name", "TEXT NOT NULL DEFAULT ''"),
     ("users", "locked", "INTEGER NOT NULL DEFAULT 0"),
     ("users", "must_change_password", "INTEGER NOT NULL DEFAULT 0"),
@@ -271,12 +279,13 @@ _ADDED_COLUMNS = [
 def init() -> None:
     con = get()
     # Older databases: add new columns first (the schema's new indexes/tables may rely on them).
-    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'").fetchone():
-        have = {r["name"] for r in con.execute("PRAGMA table_info(users)")}
-        for table, column, definition in _ADDED_COLUMNS:
-            if column not in have:
-                con.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+    for table, column, definition in _ADDED_COLUMNS:
+        have = {r["name"] for r in con.execute(f"PRAGMA table_info({table})")}
+        if have and column not in have:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
     con.executescript(SCHEMA)
+    con.execute("UPDATE suggestions SET status = CASE status WHEN 'open' THEN 'awaiting' WHEN 'added' THEN 'accepted' "
+                "WHEN 'declined' THEN 'rejected' ELSE status END WHERE status IN ('open','added','declined')")
     con.execute("UPDATE users SET name = username WHERE name = ''")
     con.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '2')")
     con.execute("UPDATE meta SET value='2' WHERE key='schema_version'")

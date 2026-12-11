@@ -8,8 +8,9 @@ from .tags import CONTENT_TYPES
 from .util import iso, norm
 
 # Every song/album/artist query joins the caller's own annotations (stars, rating, plays).
-SONG_SELECT = ("SELECT t.*, a.starred_at, a.rating, a.play_count, a.last_played FROM tracks t "
-               "LEFT JOIN annotations a ON a.item_id = t.id AND a.user_id = ? ")
+SONG_SELECT = ("SELECT t.*, a.starred_at, a.rating, a.play_count, a.last_played, s.added_by FROM tracks t "
+               "LEFT JOIN annotations a ON a.item_id = t.id AND a.user_id = ? "
+               "LEFT JOIN track_sources s ON s.path = t.path ")
 ALBUM_SELECT = ("SELECT al.*, a.starred_at, a.rating, a.play_count, a.last_played FROM albums al "
                 "LEFT JOIN annotations a ON a.item_id = al.id AND a.user_id = ? ")
 ARTIST_SELECT = ("SELECT ar.*, a.starred_at, a.rating, a.play_count, a.last_played FROM artists ar "
@@ -34,6 +35,7 @@ def song(r: sqlite3.Row) -> dict:
         "displayAlbumArtist": r["album_artist"], "sortName": r["sort_title"],
         "artists": [{"id": r["artist_id"], "name": r["artist"]}],
         "albumArtists": [{"id": r["album_artist_id"], "name": r["album_artist"]}],
+        "zvukAddedBy": r["added_by"],  # account name for approved uploads, null for the rest ("Zvuk")
     }
 
 

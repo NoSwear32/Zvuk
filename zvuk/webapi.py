@@ -341,7 +341,7 @@ def library_status(user=Depends(current_user)):
         "artists": con.execute("SELECT COUNT(*) FROM artists WHERE album_count > 0").fetchone()[0],
         "genres": con.execute("SELECT COUNT(DISTINCT genre COLLATE NOCASE) FROM track_genres").fetchone()[0],
         "pendingUploads": con.execute("SELECT COUNT(*) FROM uploads WHERE status='pending'").fetchone()[0],
-        "openSuggestions": con.execute("SELECT COUNT(*) FROM suggestions WHERE status='open'").fetchone()[0]
+        "openSuggestions": con.execute("SELECT COUNT(*) FROM suggestions WHERE status='awaiting'").fetchone()[0]
         if user["is_admin"] else 0,
     }
 
@@ -479,6 +479,18 @@ async def upload_approve(upload_id: str, request: Request, user=Depends(admin_us
     return await run_in_threadpool(work)
 
 
+@router.post("/uploads/{upload_id}/stage")
+async def upload_stage(upload_id: str, request: Request, user=Depends(admin_user)):
+    data = await _json(request)
+
+    def work():
+        try:
+            return uploads.set_stage(upload_id, str(data.get("stage") or ""))
+        except uploads.UploadError as e:
+            raise _upload_error(e)
+    return await run_in_threadpool(work)
+
+
 @router.post("/uploads/{upload_id}/reject")
 async def upload_reject(upload_id: str, request: Request, user=Depends(admin_user)):
     data = await _json(request)
@@ -536,6 +548,9 @@ def stats(user=Depends(current_user)):
 
 
 # ---------------------------------------------------------------- suggestions
+SUGGESTION_STATUSES = ("awaiting", "checking", "working", "accepted", "rejected")
+
+
 def _suggestion_row(r) -> dict:
     return {"id": r["id"], "user": r["username"], "artist": r["artist"], "title": r["title"], "url": r["url"],
             "comment": r["comment"], "status": r["status"], "created": r["created_at"],
@@ -560,7 +575,8 @@ def _clean_url(url: str) -> str:
 def list_suggestions(user=Depends(suggester)):
     con = db.get()
     if user["is_admin"]:
-        rows = con.execute("SELECT * FROM suggestions ORDER BY status<>'open', created_at DESC LIMIT 1000")
+        rows = con.execute("SELECT * FROM suggestions ORDER BY status IN ('accepted','rejected'), created_at DESC "
+                           "LIMIT 1000")
     else:
         rows = con.execute("SELECT * FROM suggestions WHERE user_id=? ORDER BY created_at DESC LIMIT 1000",
                            (user["id"],))
@@ -585,12 +601,11 @@ async def add_suggestion(request: Request, user=Depends(suggester)):
 async def review_suggestion(suggestion_id: int, request: Request, user=Depends(admin_user)):
     data = await _json(request)
     status = data.get("status")
-    if status not in ("open", "added", "declined"):
-        raise HTTPException(400, "Status must be open, added or declined")
+    if status not in SUGGESTION_STATUSES:
+        raise HTTPException(400, "Status must be one of: " + ", ".join(SUGGESTION_STATUSES))
     con = db.get()
     cur = con.execute("UPDATE suggestions SET status=?, reviewed_at=?, reviewed_by=? WHERE id=?",
-                      (status, None if status == "open" else now(), None if status == "open" else user["username"],
-                       suggestion_id))
+                      (status, now(), user["username"], suggestion_id))
     if not cur.rowcount:
         raise HTTPException(404, "Suggestion not found")
     return _suggestion_row(con.execute("SELECT * FROM suggestions WHERE id=?", (suggestion_id,)).fetchone())
@@ -619,7 +634,19 @@ def dashboard(user=Depends(current_user)):
         "SELECT t.artist_id AS id, t.artist AS name, COUNT(*) AS n FROM plays p JOIN tracks t ON t.id = p.track_id "
         "WHERE p.user_id=? AND p.played_at >= ? GROUP BY t.artist_id ORDER BY n DESC LIMIT 1",
         (uid, now() - 30 * 86400)).fetchone()
+    requests = [
+        {"kind": "upload", "id": u["id"], "title": u["tags"].get("title") or u["originalName"],
+         "artist": u["tags"].get("artist", ""), "state": u["state"], "note": u["note"],
+         "albumId": u.get("albumId"), "created": u["created"]}
+        for u in uploads.listing(None, uid, 20)
+    ] + [
+        {"kind": "suggestion", "id": s["id"], "title": s["title"], "artist": s["artist"], "state": s["status"],
+         "created": s["created_at"]}
+        for s in con.execute("SELECT * FROM suggestions WHERE user_id=? ORDER BY created_at DESC LIMIT 20", (uid,))
+    ]
+    requests.sort(key=lambda x: x["created"], reverse=True)
     result = {
+        "requests": requests[:20],
         "name": user["name"] or user["username"],
         "plays": totals["plays"], "seconds": round(totals["secs"]), "favorites": favorites,
         "topArtist": {"id": top["id"], "name": top["name"], "plays": top["n"]} if top else None,
@@ -627,7 +654,7 @@ def dashboard(user=Depends(current_user)):
     if user["is_admin"]:
         result["admin"] = {
             "pendingUploads": con.execute("SELECT COUNT(*) FROM uploads WHERE status='pending'").fetchone()[0],
-            "openSuggestions": con.execute("SELECT COUNT(*) FROM suggestions WHERE status='open'").fetchone()[0],
+            "openSuggestions": con.execute("SELECT COUNT(*) FROM suggestions WHERE status='awaiting'").fetchone()[0],
             "pendingInvites": con.execute("SELECT COUNT(*) FROM invites WHERE expires_at IS NULL OR expires_at >= ?",
                                           (now(),)).fetchone()[0],
             "scanning": scanner.scanning, "lastScan": scanner.last_scan, "lastError": scanner.last_error,

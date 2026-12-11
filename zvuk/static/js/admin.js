@@ -2,7 +2,7 @@
 import { api, uploadFile, list } from './api.js';
 import {
   h, icon, iconBtn, cover, fmtTime, fmtSize, fmtDate, plural, toast, showError, confirmDialog, dialog, debounce,
-  secretBox,
+  secretBox, statusBadge, STATUS,
 } from './ui.js';
 import { app, empty } from './components.js';
 
@@ -21,11 +21,6 @@ function randomId() {
 function head(title, subtitle = '', ...extra) {
   return h('div', { class: 'page-head' }, h('div', {}, h('h1', { text: title }), subtitle ? h('div', { class: 'sub', text: subtitle }) : null),
     h('div', { class: 'spacer' }), ...extra);
-}
-
-function statusBadge(status) {
-  const label = { pending: 'Waiting for review', approved: 'Added to library', rejected: 'Rejected' }[status] || status;
-  return h('span', { class: `badge-s ${status}`, text: label });
 }
 
 // ---------------------------------------------------------------- upload
@@ -90,7 +85,7 @@ export async function myUploads() {
     const row = h('tr', {},
       h('td', {}, h('div', { class: 'ellipsis', text: u.tags.title || u.originalName }),
         h('div', { class: 'faint ellipsis', text: [u.tags.artist, u.tags.album].filter(Boolean).join(' · ') || u.originalName })),
-      h('td', {}, statusBadge(u.status), u.note ? h('div', { class: 'faint', text: `“${u.note}”` }) : null,
+      h('td', {}, statusBadge(u.state), u.note ? h('div', { class: 'faint', text: `“${u.note}”` }) : null,
         u.finalPath ? h('div', { class: 'faint ellipsis', text: u.finalPath }) : null),
       h('td', { class: 'faint nowrap', text: fmtDate(u.created) }),
       h('td', { style: { textAlign: 'right' } }, u.status === 'pending' ? iconBtn('trash', 'Withdraw', async () => {
@@ -163,7 +158,7 @@ export async function review(_p, q) {
     Object.values(inputs).forEach((i) => i.addEventListener('input', () => { saveState.textContent = 'Editing…'; autosave(); }));
 
     const coverBox = h('div', { title: 'Click to change the cover' });
-    const paintCover = (bust) => coverBox.replaceChildren(cover(null, 200, { src: u.hasCover || bust ? `/api/uploads/${u.id}/cover?size=200&t=${bust || 0}` : '' }),
+    const paintCover = (bust) => coverBox.replaceChildren(cover(null, 200, { square: true, src: u.hasCover || bust ? `/api/uploads/${u.id}/cover?size=200&t=${bust || 0}` : '' }),
     );
     paintCover(0);
     coverBox.firstChild.append(h('div', { class: 'edit', text: 'Change' }));
@@ -221,8 +216,8 @@ export async function review(_p, q) {
           h('span', { text: `by ${u.user}` }), h('span', { text: fmtDate(u.created) }),
           h('span', { text: `${u.suffix.toUpperCase()} · ${fmtTime(u.duration)} · ${u.bitrate ? `${u.bitrate} kbps · ` : ''}${fmtSize(u.size)}` })),
         fields, h('div', { style: { marginTop: '8px' } }, target), dupBox,
-        h('div', { class: 'review-actions' }, listenBtn,
-          h('button', { class: 'btn small primary', type: 'button', onclick: () => card.approve() }, icon('check'), 'Approve'),
+        h('div', { class: 'review-actions' }, listenBtn, stageSelect(u),
+          h('button', { class: 'btn small primary', type: 'button', onclick: () => card.approve() }, icon('check'), 'Accept'),
           h('button', {
             class: 'btn small danger', type: 'button',
             onclick: async () => {
@@ -261,7 +256,7 @@ export async function review(_p, q) {
       if (!await confirmDialog('Approve', `Add ${plural(sel.length, 'file')} to the library?`, 'Approve')) return;
       for (const c of sel) await c.approve();
     },
-  }, icon('check'), 'Approve selected');
+  }, icon('check'), 'Accept selected');
   const rejectBtn = h('button', {
     class: 'btn small danger', type: 'button', disabled: true,
     onclick: async () => {
@@ -306,6 +301,16 @@ export async function review(_p, q) {
   return el;
 }
 
+/** Admin only: where the upload is in the process (shown to the uploader on their dashboard). */
+function stageSelect(u) {
+  const sel = h('select', { class: `input st-select`, 'aria-label': 'Status' },
+    ['awaiting', 'checking', 'working'].map((v) => h('option', { value: v, text: STATUS[v], selected: v === u.stage })));
+  sel.addEventListener('change', async () => {
+    try { await api(`/uploads/${u.id}/stage`, { method: 'POST', json: { stage: sel.value } }); u.stage = sel.value; toast(`Status: ${STATUS[sel.value]}`); } catch (e) { sel.value = u.stage; showError(e); }
+  });
+  return sel;
+}
+
 async function rejectDialog(n) {
   const note = h('input', { class: 'input', maxlength: 500, placeholder: 'e.g. bad quality, already in the library' });
   return dialog(`Reject ${plural(n, 'file')}`, h('div', { class: 'form-grid' },
@@ -325,7 +330,7 @@ async function reviewHistory() {
     h('tbody', {}, items.map((u) => h('tr', {},
       h('td', {}, h('div', { class: 'ellipsis', text: u.finalPath || u.originalName }), h('div', { class: 'faint ellipsis', text: u.originalName })),
       h('td', { text: u.user }),
-      h('td', {}, statusBadge(u.status), u.note ? h('div', { class: 'faint', text: u.note }) : null),
+      h('td', {}, statusBadge(u.state), u.note ? h('div', { class: 'faint', text: u.note }) : null),
       h('td', { class: 'faint', text: `${fmtDate(u.reviewedAt)} · ${u.reviewedBy || ''}` }))))));
   return el;
 }
@@ -519,8 +524,6 @@ async function editUser(u) {
 }
 
 // ---------------------------------------------------------------- suggestions
-const SUGG_STATUS = { open: ['New', 'pending'], added: ['Added', 'approved'], declined: ['Declined', 'rejected'] };
-
 export async function suggestions() {
   const rows = await api('/suggestions');
   const isAdmin = app.me.isAdmin;
@@ -529,22 +532,21 @@ export async function suggestions() {
     : 'Suggest music you would like in the library. Only you and the admin see your suggestions.'));
   if (!rows.length) el.append(empty('No suggestions yet. Use the + button to add one.', 'bulb'));
   for (const s of rows) {
-    const [label, cls] = SUGG_STATUS[s.status] || [s.status, ''];
-    const setStatus = (status) => async () => {
-      try { await api(`/suggestions/${s.id}`, { method: 'PATCH', json: { status } }); app.refreshBadges?.(); reload(); } catch (e) { showError(e); }
-    };
+    const picker = h('select', { class: 'input st-select', 'aria-label': 'Status' },
+      Object.entries(STATUS).map(([v, t]) => h('option', { value: v, text: t, selected: v === s.status })));
+    picker.addEventListener('change', async () => {
+      try { await api(`/suggestions/${s.id}`, { method: 'PATCH', json: { status: picker.value } }); app.refreshBadges?.(); reload(); } catch (e) { showError(e); picker.value = s.status; }
+    });
     el.append(h('div', { class: 'sugg' },
       h('div', {},
         h('div', { class: 't' }, s.artist ? `${s.artist} – ` : '', s.title),
         h('div', { class: 'meta' },
-          h('span', { class: `badge-s ${cls}`, text: label }),
+          isAdmin ? null : statusBadge(s.status),
           isAdmin ? h('span', { text: `from ${s.user}` }) : null,
           h('span', { text: fmtDate(s.created) }),
           s.url ? h('a', { class: 'url', href: s.url, target: '_blank', rel: 'noopener noreferrer nofollow' }, icon('link'), ' Link') : null)),
       h('div', { class: 'side' },
-        isAdmin && s.status !== 'added' ? h('button', { class: 'btn small', type: 'button', onclick: setStatus('added'), text: 'Mark added' }) : null,
-        isAdmin && s.status !== 'declined' ? h('button', { class: 'btn small', type: 'button', onclick: setStatus('declined'), text: 'Decline' }) : null,
-        isAdmin && s.status !== 'open' ? h('button', { class: 'btn small', type: 'button', onclick: setStatus('open'), text: 'Reopen' }) : null,
+        isAdmin ? picker : null,
         iconBtn('trash', 'Delete', async () => {
           if (!await confirmDialog('Delete suggestion', `Delete “${s.title}”?`, 'Delete', true)) return;
           try { await api(`/suggestions/${s.id}`, { method: 'DELETE' }); app.refreshBadges?.(); reload(); } catch (e) { showError(e); }
