@@ -149,6 +149,9 @@ function match(path) {
 }
 
 let renderToken = 0;
+let lastPath = null;
+const FADE_MS = 150; // keep in step with .view's transition in app.css
+
 async function route() {
   closeMenu();
   const hash = location.hash.replace(/^#\/?/, '');
@@ -157,11 +160,28 @@ async function route() {
   const m = match(path);
   const view = document.getElementById('view');
   const token = ++renderToken;
+  // A new page fades the old one out, then fades in. Reloading the same page (after an edit, a search) does not.
+  const fade = lastPath !== null && path !== lastPath && view.firstElementChild !== null;
+  lastPath = path;
+  view.classList.toggle('leaving', fade);
+  const faded = fade ? new Promise((r) => setTimeout(r, FADE_MS)) : null;
+  const show = async (...nodes) => {
+    if (faded) await faded;
+    if (token !== renderToken) return;
+    view.replaceChildren(...nodes);
+    view.scrollTop = 0;
+    view.classList.remove('leaving');
+    if (fade) {
+      view.classList.remove('entering');
+      void view.offsetWidth; // restart the animation
+      view.classList.add('entering');
+    }
+  };
   document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', !!m && a.dataset.nav === m.nav && m.nav !== ''));
   glides.forEach((update) => update());
   if (!m || (m.need === 'admin' && !app.me.isAdmin) || (m.need === 'upload' && !app.me.canUpload)
     || (m.need === 'suggest' && !app.me.canSuggest)) {
-    view.replaceChildren(h('div', { class: 'empty' }, icon('warning'), 'Page not found.'));
+    await show(h('div', { class: 'empty' }, icon('warning'), 'Page not found.'));
     return;
   }
   const search = document.getElementById('search-input');
@@ -169,13 +189,12 @@ async function route() {
   try {
     const el = await m.view(m.params, q);
     if (token !== renderToken) return;
-    view.replaceChildren(el);
-    view.scrollTop = 0;
+    await show(el);
     markPlaying(view);
   } catch (e) {
     if (token !== renderToken) return;
-    if (e.status === 401) return;
-    view.replaceChildren(h('div', { class: 'empty' }, icon('warning'), e.message || 'Something went wrong.'));
+    if (e.status === 401) { view.classList.remove('leaving'); return; }
+    await show(h('div', { class: 'empty' }, icon('warning'), e.message || 'Something went wrong.'));
   }
 }
 

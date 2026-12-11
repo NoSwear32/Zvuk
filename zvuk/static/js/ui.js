@@ -124,10 +124,13 @@ function disc(url) {
   return box;
 }
 
+const PLACEHOLDER_IMG = { artist: '/static/img/artist-ph.png', folder: '/static/img/folder-ph.png' };
+
 export function cover(id, size = 300, { round = false, fallback = 'album', src = null, square = false } = {}) {
   if (fallback === 'album' && !round && !square) return disc(src || coverUrl(id, size));
-  const box = h('div', { class: `cover${round ? ' round' : ' square'}` });
-  const ph = h('div', { class: 'ph' }, icon(fallback));
+  const picture = PLACEHOLDER_IMG[fallback]; // artists and folders without a picture get their own artwork
+  const box = h('div', { class: `cover${round ? ' round' : ' square'}${picture ? ' art-ph' : ''}` });
+  const ph = picture ? h('img', { class: 'ph-img', src: picture, alt: '' }) : h('div', { class: 'ph' }, icon(fallback));
   box.append(ph);
   const url = src || coverUrl(id, size);
   if (url) {
