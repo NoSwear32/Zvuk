@@ -34,7 +34,7 @@ class Settings:
     host: str = "0.0.0.0"
     port: int = 4747
     scan_interval_min: int = 60
-    upload_max_mb: int = 200
+    upload_max_mb: int = 100
     upload_pending_max_gb: int = 20
     admin_user: str = "admin"
     admin_password: str = ""
@@ -61,7 +61,7 @@ def from_env() -> Settings:
         host=_str("ZVUK_HOST", "0.0.0.0"),
         port=_int("ZVUK_PORT", 4747),
         scan_interval_min=_int("ZVUK_SCAN_INTERVAL_MIN", 60),
-        upload_max_mb=_int("ZVUK_UPLOAD_MAX_MB", 200),
+        upload_max_mb=_int("ZVUK_UPLOAD_MAX_MB", 100),
         upload_pending_max_gb=_int("ZVUK_UPLOAD_PENDING_MAX_GB", 20),
         admin_user=_str("ZVUK_ADMIN_USER", "admin"),
         admin_password=os.environ.get("ZVUK_ADMIN_PASSWORD", ""),

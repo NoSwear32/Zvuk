@@ -578,13 +578,18 @@ svg.i.swap { animation: icon-swap .3s cubic-bezier(.23, 1, .32, 1) both; }
 
 /* ---------------------------------------------------------------- albums / artists: shared layout */
 .card .cover-box .cover { width: 92%; margin: 0 auto; }
-.page-head .sort-select { width: auto; min-width: 200px; flex: none; }
+.page-head .sort-select { width: auto; min-width: 0; flex: 0 1 200px; }
+.page-head:has(.sort-select) h1 { flex: none; }
 .page-head:has(.sort-select) { flex-wrap: nowrap; align-items: center; }
-/* grid size button: fixed columns so the steps are exactly normal 160px, big +50%, small -50% */
-.grid.size-normal { grid-template-columns: repeat(auto-fill, 160px); }
-.grid.size-big { grid-template-columns: repeat(auto-fill, 240px); }
-.grid.size-small { grid-template-columns: repeat(auto-fill, 80px); gap: 10px; }
-.grid.size-small .card { padding: 6px; }
+/* grid size button: columns per row depend on the screen's orientation, and everything is centered */
+.grid.size-normal { --cols: 3; } .grid.size-small { --cols: 5; } .grid.size-big { --cols: 2; }
+@media (orientation: landscape) {
+  .grid.size-normal { --cols: 8; } .grid.size-small { --cols: 14; } .grid.size-big { --cols: 4; }
+}
+.grid[class*="size-"] { grid-template-columns: repeat(var(--cols), minmax(0, 1fr)); justify-content: center; }
+.grid[class*="size-"] .card { text-align: center; }
+.grid.size-small { gap: 8px; }
+.grid.size-small .card { padding: 4px; }
 .grid.size-small .title { font-size: 12px; margin-top: 6px; }
 .grid.size-small .meta { font-size: 11px; }
 .size-btn svg { transition: transform var(--sp-icon), rotate var(--sp-icon); }

@@ -14,7 +14,7 @@ services:
       # generated one is printed once in the app's logs on the very first start.
       ZVUK_ADMIN_PASSWORD: ""
       ZVUK_SCAN_INTERVAL_MIN: "60"
-      ZVUK_UPLOAD_MAX_MB: "200"
+      ZVUK_UPLOAD_MAX_MB: "100"
       ZVUK_UPLOAD_PENDING_MAX_GB: "20"
     volumes:
       - /mnt/tank/media/music:/music        # your music (write access needed to add approved uploads)

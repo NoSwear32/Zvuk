@@ -98,7 +98,7 @@ Zvuk works with Subsonic API 1.16.1 plus several OpenSubsonic extensions. Favori
 | `ZVUK_PORT` | `4747` | Web port |
 | `ZVUK_ADMIN_USER` / `ZVUK_ADMIN_PASSWORD` | `admin` / generated | Only used on the very first start, when no account exists |
 | `ZVUK_SCAN_INTERVAL_MIN` | `60` | Minutes between automatic scans (`0` = only manual) |
-| `ZVUK_UPLOAD_MAX_MB` | `200` | Max size per uploaded file (also per ZIP; FLAC album ZIPs are often bigger) |
+| `ZVUK_UPLOAD_MAX_MB` | `100` | Max size per uploaded file (also per ZIP; FLAC album ZIPs are often bigger) |
 | `ZVUK_UPLOAD_PENDING_MAX_GB` | `20` | Max total size one user can have waiting for review |
 | `ZVUK_TRUSTED_PROXIES` | private ranges + localhost | IPs/networks whose `X-Forwarded-*` headers are trusted |
 | `ZVUK_SESSION_DAYS` | `30` | How long a web login lasts |
