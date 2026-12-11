@@ -381,3 +381,33 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
   .review-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .q-item .icon-btn { opacity: 1; }
 }
+
+/* ---------------------------------------------------------------- accounts, dashboard, suggestions */
+.link-btn { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 4px; text-decoration: underline; justify-self: center; }
+.link-btn:hover { color: var(--text); }
+.secret-box { display: flex; gap: 8px; }
+.secret-box .input { font-size: 13px; letter-spacing: .3px; }
+.badge-s.locked { background: rgba(255,92,108,.15); color: var(--bad); }
+.badge-s.invite { background: rgba(245,185,66,.15); color: var(--warn); }
+.table .actions-cell { text-align: right; white-space: nowrap; }
+.table tr.dim td { opacity: .55; }
+.dash-hello { font-size: clamp(26px, 4vw, 36px); margin: 0 0 4px; }
+.todo { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+.todo a.stat { text-decoration: none; }
+.todo a.stat:hover { border-color: var(--accent); }
+.todo .stat.hot b { color: var(--accent); }
+.sugg { display: grid; grid-template-columns: 1fr auto; gap: 6px 16px; padding: 14px 16px; border-radius: 12px; background: var(--bg-2); border: 1px solid var(--line); margin-bottom: 10px; }
+.sugg .t { font-weight: 600; font-size: 15px; }
+.sugg .meta { color: var(--muted); font-size: 13px; display: flex; gap: 6px 14px; flex-wrap: wrap; align-items: center; }
+.sugg .comment { grid-column: 1 / -1; color: var(--text); white-space: pre-wrap; word-break: break-word; }
+.sugg .side { display: flex; gap: 6px; align-items: flex-start; flex-wrap: wrap; justify-content: flex-end; }
+.sugg a.url { color: var(--accent); word-break: break-all; }
+.fab { position: fixed; right: 28px; bottom: calc(var(--player) + 24px); width: 56px; height: 56px; border-radius: 50%; border: 0;
+  background: var(--accent); color: var(--accent-ink); display: grid; place-items: center; cursor: pointer; z-index: 20;
+  box-shadow: 0 10px 30px rgba(0,0,0,.45); }
+.fab:hover { background: var(--accent-2); }
+.fab svg.i { width: 28px; height: 28px; }
+a.stat { color: inherit; text-decoration: none; display: block; }
+a.stat:hover { border-color: var(--accent); }
+.stat b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.table-wrap { overflow-x: auto; }

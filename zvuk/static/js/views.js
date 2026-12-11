@@ -30,21 +30,59 @@ function playButtons(getSongs) {
   ];
 }
 
-// ---------------------------------------------------------------- home
+// ---------------------------------------------------------------- home (dashboard)
+function greeting() {
+  const hr = new Date().getHours();
+  return hr < 5 ? 'Good night' : hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening';
+}
+
+function stat(value, label, href = null, hot = false) {
+  const kids = [h('b', { text: String(value) }), h('span', { text: label })];
+  return href ? h('a', { class: `stat${hot ? ' hot' : ''}`, href }, ...kids) : h('div', { class: 'stat' }, ...kids);
+}
+
 export async function home() {
-  const el = h('div', {}, head(`Hello, ${app.me.username}`));
-  const [newest, recent, frequent, random] = await Promise.all(
-    ['newest', 'recent', 'frequent', 'random'].map((type) => sub('getAlbumList2', { type, size: 14 })
-      .then((r) => list(r.albumList2.album)).catch(() => [])));
+  const [dash, newest, recent, random, pls] = await Promise.all([
+    api('/dashboard'),
+    ...['newest', 'recent', 'random'].map((type) => sub('getAlbumList2', { type, size: 14 })
+      .then((r) => list(r.albumList2.album)).catch(() => [])),
+    sub('getPlaylists').then((r) => list(r.playlists.playlist)).catch(() => []),
+  ]);
+  const el = h('div', {}, h('div', { class: 'page-head' }, h('div', {},
+    h('h1', { class: 'dash-hello', text: `${greeting()}, ${dash.name}` }),
+    h('div', { class: 'sub', text: 'Here is what is happening in your music.' }))));
+
+  if (dash.admin) {
+    const a = dash.admin;
+    el.append(section('To do', h('div', { class: 'todo' },
+      stat(a.pendingUploads, a.pendingUploads === 1 ? 'upload to review' : 'uploads to review', '#/admin/review', a.pendingUploads > 0),
+      stat(a.openSuggestions, a.openSuggestions === 1 ? 'new suggestion' : 'new suggestions', '#/suggestions', a.openSuggestions > 0),
+      stat(a.pendingInvites, a.pendingInvites === 1 ? 'invite not used yet' : 'invites not used yet', '#/admin/users'),
+      stat(a.scanning ? 'Scanning…' : a.lastError ? 'Problem' : a.tracks,
+        a.scanning ? 'library scan running' : a.lastError ? 'last scan failed – open' : `songs · scanned ${a.lastScan ? fmtDate(a.lastScan) : 'not yet'}`,
+        '#/admin/library', Boolean(a.lastError)))));
+  }
+
+  const hours = dash.seconds / 3600;
+  el.append(section('Your listening', h('div', { class: 'stats' },
+    stat(dash.plays, dash.plays === 1 ? 'play' : 'plays', '#/history'),
+    hours >= 1 ? stat(hours >= 10 ? Math.round(hours) : hours.toFixed(1), 'hours listened', '#/history')
+      : stat(Math.round(dash.seconds / 60), 'minutes listened', '#/history'),
+    stat(dash.favorites, dash.favorites === 1 ? 'favorite' : 'favorites', '#/favorites'),
+    dash.topArtist
+      ? h('a', { class: 'stat', href: artistHref(dash.topArtist.id) }, h('b', { text: dash.topArtist.name }),
+        h('span', { text: `top artist this month · ${plural(dash.topArtist.plays, 'play')}` }))
+      : stat('–', 'top artist this month'))));
+
   if (!newest.length) {
     el.append(empty(app.me.isAdmin
       ? 'Your library is empty. Check that the music folder is mounted, then scan it under Admin → Library.'
       : 'The library is empty for now.', 'album'));
     return el;
   }
-  if (recent.length) el.append(section('Recently played', shelf(recent, albumCard), '#/albums?type=recent'));
-  el.append(section('Recently added', shelf(newest, albumCard), '#/albums?type=newest'));
-  if (frequent.length) el.append(section('Most played', shelf(frequent, albumCard), '#/albums?type=frequent'));
+  if (recent.length) el.append(section('Continue listening', shelf(recent, albumCard), '#/albums?type=recent'));
+  if (pls.length) el.append(section('Your playlists', shelf(pls, playlistCard), '#/playlists'));
+  el.append(section('New in the library', shelf(newest, albumCard), '#/albums?type=newest'));
   el.append(section('Discover', shelf(random, albumCard), '#/albums?type=random'));
   return el;
 }

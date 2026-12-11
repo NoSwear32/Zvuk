@@ -1,7 +1,9 @@
 """JSON API under /api for the web player: login, account, admin pages, uploads and listening stats."""
 from __future__ import annotations
 
+import re
 import uuid
+from urllib.parse import urlparse
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
@@ -12,7 +14,7 @@ from .config import VERSION
 from .scanner import scanner
 from .subsonic import client_ip
 from .tags import CONTENT_TYPES
-from .util import iso, parse_bool
+from .util import iso, now, parse_bool
 
 router = APIRouter(prefix="/api")
 
@@ -24,12 +26,19 @@ def _csrf(request: Request) -> None:
         raise HTTPException(403, "Missing X-Zvuk-Client header")
 
 
-def current_user(request: Request):
+def any_user(request: Request):
+    """Logged in, even if the password still has to be changed."""
     _csrf(request)
     user = auth.session_user(request.cookies.get(auth.SESSION_COOKIE))
     if user is None:
         raise HTTPException(401, "Not logged in")
     auth.touch_user(user["id"])
+    return user
+
+
+def current_user(user=Depends(any_user)):
+    if user["must_change_password"]:
+        raise HTTPException(403, "Please set a new password first")
     return user
 
 
@@ -45,9 +54,18 @@ def uploader(user=Depends(current_user)):
     return user
 
 
+def suggester(user=Depends(current_user)):
+    if not (user["can_suggest"] or user["is_admin"]):
+        raise HTTPException(403, "You do not have access to suggestions")
+    return user
+
+
 def _me(user) -> dict:
-    return {"id": user["id"], "username": user["username"], "isAdmin": bool(user["is_admin"]),
+    return {"id": user["id"], "username": user["username"], "name": user["name"] or user["username"],
+            "isAdmin": bool(user["is_admin"]),
             "canUpload": bool(user["can_upload"] or user["is_admin"]), "canDownload": bool(user["can_download"]),
+            "canSuggest": bool(user["can_suggest"] or user["is_admin"]),
+            "mustChangePassword": bool(user["must_change_password"]),
             "version": VERSION, "transcoding": media.ffmpeg() is not None,
             "uploadMaxMb": config.cfg.upload_max_mb}
 
@@ -79,14 +97,62 @@ async def login(request: Request):
             auth.login_failed(ip, username)
             raise HTTPException(401, "Wrong username or password")
         auth.login_ok(ip, username)
+        if user["locked"]:
+            raise HTTPException(403, "This account is locked. Ask the admin.")
         token = auth.create_session(user["id"], request.headers.get("user-agent", ""))
         return user, token
 
     user, token = await run_in_threadpool(work)
+    return _logged_in(request, user, token)
+
+
+def _logged_in(request: Request, user, token: str) -> JSONResponse:
     resp = JSONResponse(_me(user))
     resp.set_cookie(auth.SESSION_COOKIE, token, max_age=config.cfg.session_days * 86400, httponly=True,
                     samesite="strict", secure=request.url.scheme == "https", path="/")
     return resp
+
+
+@router.post("/invite/check")
+async def invite_check(request: Request):
+    """Login page, step 1 of 'log in with a key': is the key valid, and whose is it?"""
+    _csrf(request)
+    data = await _json(request)
+    ip = client_ip(request)
+
+    def work():
+        if auth.ip_limiter.blocked(ip):
+            raise HTTPException(429, "Too many failed attempts. Try again in 15 minutes.")
+        inv = auth.find_invite(str(data.get("key") or ""))
+        if inv is None:
+            auth.ip_limiter.fail(ip)
+            raise HTTPException(400, "This key is not valid or has expired. Ask the admin for a new one.")
+        return {"name": inv["name"], "expires": inv["expires_at"]}
+    return await run_in_threadpool(work)
+
+
+@router.post("/invite/redeem")
+async def invite_redeem(request: Request):
+    """Step 2: choose a username and password; the account is created and logged in."""
+    _csrf(request)
+    data = await _json(request)
+    ip = client_ip(request)
+
+    def work():
+        if auth.ip_limiter.blocked(ip):
+            raise HTTPException(429, "Too many failed attempts. Try again in 15 minutes.")
+        key = str(data.get("key") or "")
+        if auth.find_invite(key) is None:
+            auth.ip_limiter.fail(ip)
+        try:
+            uid = auth.redeem_invite(key, str(data.get("username") or ""), str(data.get("password") or ""))
+        except auth.AuthError as e:
+            raise HTTPException(400, str(e))
+        token = auth.create_session(uid, request.headers.get("user-agent", ""))
+        return auth.get_user_by_id(uid), token
+
+    user, token = await run_in_threadpool(work)
+    return _logged_in(request, user, token)
 
 
 @router.post("/logout")
@@ -99,17 +165,20 @@ def logout(request: Request):
 
 
 @router.get("/me")
-def me(user=Depends(current_user)):
+def me(user=Depends(any_user)):
     return _me(user)
 
 
 @router.post("/me/password")
-async def change_password(request: Request, user=Depends(current_user)):
+async def change_password(request: Request, user=Depends(any_user)):
     data = await _json(request)
 
     def work():
-        if not auth.check_password(user, str(data.get("current") or "")):
+        # After a temporary password the user just logged in with it, so it is not asked again.
+        if not user["must_change_password"] and not auth.check_password(user, str(data.get("current") or "")):
             raise HTTPException(400, "Current password is wrong")
+        if user["must_change_password"] and auth.check_password(user, str(data.get("new") or "")):
+            raise HTTPException(400, "Choose a password different from the temporary one")
         try:
             auth.set_password(user["id"], str(data.get("new") or ""))
         except auth.AuthError as e:
@@ -119,32 +188,83 @@ async def change_password(request: Request, user=Depends(current_user)):
     return {"ok": True}
 
 
-# ---------------------------------------------------------------- users (admin)
+# ---------------------------------------------------------------- users and invites (admin)
 def _user_row(r) -> dict:
-    return {"id": r["id"], "username": r["username"], "isAdmin": bool(r["is_admin"]),
-            "canUpload": bool(r["can_upload"]), "canDownload": bool(r["can_download"]),
+    return {"id": r["id"], "username": r["username"], "name": r["name"] or r["username"],
+            "isAdmin": bool(r["is_admin"]), "canUpload": bool(r["can_upload"]),
+            "canDownload": bool(r["can_download"]), "canSuggest": bool(r["can_suggest"]),
+            "locked": bool(r["locked"]), "mustChangePassword": bool(r["must_change_password"]),
             "created": r["created_at"], "lastSeen": r["last_seen"]}
+
+
+def _invite_row(r) -> dict:
+    return {"id": r["id"], "name": r["name"], "isAdmin": bool(r["is_admin"]), "canUpload": bool(r["can_upload"]),
+            "canDownload": bool(r["can_download"]), "canSuggest": bool(r["can_suggest"]),
+            "expiresDays": r["expires_days"], "expires": r["expires_at"], "created": r["created_at"],
+            "expired": r["expires_at"] is not None and r["expires_at"] < now()}
+
+
+def _target(user_id: int):
+    target = auth.get_user_by_id(user_id)
+    if not target:
+        raise HTTPException(404, "User not found")
+    return target
 
 
 @router.get("/users")
 def list_users(user=Depends(admin_user)):
-    return [_user_row(r) for r in db.get().execute("SELECT * FROM users ORDER BY username COLLATE NOCASE")]
+    con = db.get()
+    return {
+        "users": [_user_row(r) for r in con.execute("SELECT * FROM users ORDER BY name COLLATE NOCASE")],
+        "invites": [_invite_row(r) for r in con.execute("SELECT * FROM invites ORDER BY created_at DESC")],
+    }
 
 
-@router.post("/users")
-async def create_user(request: Request, user=Depends(admin_user)):
+def _expiry(data) -> int:
+    try:
+        return int(data.get("expiresDays", 7))
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Invalid expiry")
+
+
+@router.post("/invites")
+async def create_invite(request: Request, user=Depends(admin_user)):
     data = await _json(request)
 
     def work():
         try:
-            uid = auth.create_user(str(data.get("username") or ""), str(data.get("password") or ""),
-                                   is_admin=parse_bool(data.get("isAdmin")),
-                                   can_upload=parse_bool(data.get("canUpload")),
-                                   can_download=parse_bool(data.get("canDownload"), True))
+            invite_id, key = auth.create_invite(
+                str(data.get("name") or ""), created_by=user["username"], expires_days=_expiry(data),
+                is_admin=parse_bool(data.get("isAdmin")), can_upload=parse_bool(data.get("canUpload")),
+                can_download=parse_bool(data.get("canDownload"), True),
+                can_suggest=parse_bool(data.get("canSuggest")))
         except auth.AuthError as e:
             raise HTTPException(400, str(e))
-        return _user_row(auth.get_user_by_id(uid))
+        row = db.get().execute("SELECT * FROM invites WHERE id=?", (invite_id,)).fetchone()
+        return {**_invite_row(row), "key": key}
     return await run_in_threadpool(work)
+
+
+@router.post("/invites/{invite_id}/key")
+async def renew_invite_key(invite_id: int, request: Request, user=Depends(admin_user)):
+    data = await _json(request)
+
+    def work():
+        con = db.get()
+        if not con.execute("SELECT 1 FROM invites WHERE id=?", (invite_id,)).fetchone():
+            raise HTTPException(404, "Invite not found")
+        days = _expiry(data)
+        if days not in (0, 1, 7, 30):
+            raise HTTPException(400, "Expiry must be 1, 7 or 30 days, or never.")
+        key = auth.new_invite_key(invite_id, days)
+        return {**_invite_row(con.execute("SELECT * FROM invites WHERE id=?", (invite_id,)).fetchone()), "key": key}
+    return await run_in_threadpool(work)
+
+
+@router.delete("/invites/{invite_id}")
+def delete_invite(invite_id: int, user=Depends(admin_user)):
+    db.get().execute("DELETE FROM invites WHERE id=?", (invite_id,))
+    return {"ok": True}
 
 
 @router.patch("/users/{user_id}")
@@ -152,37 +272,56 @@ async def update_user(user_id: int, request: Request, user=Depends(admin_user)):
     data = await _json(request)
 
     def work():
-        target = auth.get_user_by_id(user_id)
-        if not target:
-            raise HTTPException(404, "User not found")
+        target = _target(user_id)
+        own = target["id"] == user["id"]
         con = db.get()
         with db.transaction(con):
-            if "isAdmin" in data:
-                make_admin = parse_bool(data["isAdmin"])
-                if not make_admin and target["is_admin"]:
-                    if target["id"] == user["id"]:
-                        raise HTTPException(400, "You cannot remove your own admin rights")
-                con.execute("UPDATE users SET is_admin=? WHERE id=?", (int(make_admin), user_id))
-            for key, col in (("canUpload", "can_upload"), ("canDownload", "can_download")):
-                if key in data:
-                    con.execute(f"UPDATE users SET {col}=? WHERE id=?", (int(parse_bool(data[key])), user_id))
-            if data.get("password"):
+            if "name" in data:
                 try:
-                    auth.set_password(user_id, str(data["password"]))
+                    con.execute("UPDATE users SET name=? WHERE id=?", (auth.validate_name(str(data["name"])), user_id))
                 except auth.AuthError as e:
                     raise HTTPException(400, str(e))
-                if user_id != user["id"]:
+            if "isAdmin" in data:
+                make_admin = parse_bool(data["isAdmin"])
+                if not make_admin and own:
+                    raise HTTPException(400, "You cannot remove your own admin rights")
+                con.execute("UPDATE users SET is_admin=? WHERE id=?", (int(make_admin), user_id))
+            for key, col in (("canUpload", "can_upload"), ("canDownload", "can_download"),
+                             ("canSuggest", "can_suggest")):
+                if key in data:
+                    con.execute(f"UPDATE users SET {col}=? WHERE id=?", (int(parse_bool(data[key])), user_id))
+            if "locked" in data:
+                lock = parse_bool(data["locked"])
+                if lock and own:
+                    raise HTTPException(400, "You cannot lock your own account")
+                con.execute("UPDATE users SET locked=? WHERE id=?", (int(lock), user_id))
+                if lock:
                     con.execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
         return _user_row(auth.get_user_by_id(user_id))
     return await run_in_threadpool(work)
+
+
+@router.post("/users/{user_id}/logout")
+def logout_user(user_id: int, request: Request, user=Depends(admin_user)):
+    _target(user_id)
+    keep = request.cookies.get(auth.SESSION_COOKIE) if user_id == user["id"] else None
+    auth.delete_other_sessions(user_id, keep)
+    return {"ok": True}
+
+
+@router.post("/users/{user_id}/temp-password")
+def temp_password(user_id: int, user=Depends(admin_user)):
+    if user_id == user["id"]:
+        raise HTTPException(400, "Change your own password under Settings")
+    _target(user_id)
+    return {"password": auth.set_temporary_password(user_id)}
 
 
 @router.delete("/users/{user_id}")
 def delete_user(user_id: int, user=Depends(admin_user)):
     if user_id == user["id"]:
         raise HTTPException(400, "You cannot delete your own account")
-    if not auth.get_user_by_id(user_id):
-        raise HTTPException(404, "User not found")
+    _target(user_id)
     db.get().execute("DELETE FROM users WHERE id=?", (user_id,))
     return {"ok": True}
 
@@ -202,6 +341,8 @@ def library_status(user=Depends(current_user)):
         "artists": con.execute("SELECT COUNT(*) FROM artists WHERE album_count > 0").fetchone()[0],
         "genres": con.execute("SELECT COUNT(DISTINCT genre COLLATE NOCASE) FROM track_genres").fetchone()[0],
         "pendingUploads": con.execute("SELECT COUNT(*) FROM uploads WHERE status='pending'").fetchone()[0],
+        "openSuggestions": con.execute("SELECT COUNT(*) FROM suggestions WHERE status='open'").fetchone()[0]
+        if user["is_admin"] else 0,
     }
 
 
@@ -392,3 +533,104 @@ def stats(user=Depends(current_user)):
         "topArtists": library.artists(con, uid, "a.play_count > 0 AND ar.album_count > 0", (),
                                       "a.play_count DESC", 12),
     }
+
+
+# ---------------------------------------------------------------- suggestions
+def _suggestion_row(r) -> dict:
+    return {"id": r["id"], "user": r["username"], "artist": r["artist"], "title": r["title"], "url": r["url"],
+            "comment": r["comment"], "status": r["status"], "created": r["created_at"],
+            "reviewedAt": r["reviewed_at"], "reviewedBy": r["reviewed_by"]}
+
+
+def _clean_url(url: str) -> str:
+    url = (url or "").strip()
+    if not url:
+        return ""
+    if "://" not in url:
+        if re.match(r"^[A-Za-z][A-Za-z0-9+.-]*:(?!\d)", url):  # other schemes like javascript: or mailto:
+            raise HTTPException(400, "The link must be a web address (http or https)")
+        url = "https://" + url
+    parts = urlparse(url)
+    if parts.scheme not in ("http", "https") or not parts.netloc or len(url) > 500:
+        raise HTTPException(400, "The link must be a web address (http or https)")
+    return url
+
+
+@router.get("/suggestions")
+def list_suggestions(user=Depends(suggester)):
+    con = db.get()
+    if user["is_admin"]:
+        rows = con.execute("SELECT * FROM suggestions ORDER BY status<>'open', created_at DESC LIMIT 1000")
+    else:
+        rows = con.execute("SELECT * FROM suggestions WHERE user_id=? ORDER BY created_at DESC LIMIT 1000",
+                           (user["id"],))
+    return [_suggestion_row(r) for r in rows]
+
+
+@router.post("/suggestions")
+async def add_suggestion(request: Request, user=Depends(suggester)):
+    data = await _json(request)
+    title = " ".join(str(data.get("title") or "").split())
+    if not title:
+        raise HTTPException(400, "The title is required")
+    values = (user["id"], user["username"], " ".join(str(data.get("artist") or "").split())[:200], title[:200],
+              _clean_url(str(data.get("url") or "")), str(data.get("comment") or "").strip()[:1000], now())
+    con = db.get()
+    sid = con.execute("INSERT INTO suggestions(user_id, username, artist, title, url, comment, created_at) "
+                      "VALUES (?,?,?,?,?,?,?)", values).lastrowid
+    return _suggestion_row(con.execute("SELECT * FROM suggestions WHERE id=?", (sid,)).fetchone())
+
+
+@router.patch("/suggestions/{suggestion_id}")
+async def review_suggestion(suggestion_id: int, request: Request, user=Depends(admin_user)):
+    data = await _json(request)
+    status = data.get("status")
+    if status not in ("open", "added", "declined"):
+        raise HTTPException(400, "Status must be open, added or declined")
+    con = db.get()
+    cur = con.execute("UPDATE suggestions SET status=?, reviewed_at=?, reviewed_by=? WHERE id=?",
+                      (status, None if status == "open" else now(), None if status == "open" else user["username"],
+                       suggestion_id))
+    if not cur.rowcount:
+        raise HTTPException(404, "Suggestion not found")
+    return _suggestion_row(con.execute("SELECT * FROM suggestions WHERE id=?", (suggestion_id,)).fetchone())
+
+
+@router.delete("/suggestions/{suggestion_id}")
+def delete_suggestion(suggestion_id: int, user=Depends(suggester)):
+    con = db.get()
+    row = con.execute("SELECT user_id FROM suggestions WHERE id=?", (suggestion_id,)).fetchone()
+    if not row or (row["user_id"] != user["id"] and not user["is_admin"]):
+        raise HTTPException(404, "Suggestion not found")
+    con.execute("DELETE FROM suggestions WHERE id=?", (suggestion_id,))
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- home dashboard
+@router.get("/dashboard")
+def dashboard(user=Depends(current_user)):
+    con, uid = db.get(), user["id"]
+    totals = con.execute(
+        "SELECT COUNT(*) AS plays, COALESCE(SUM(t.duration), 0) AS secs FROM plays p "
+        "JOIN tracks t ON t.id = p.track_id WHERE p.user_id=?", (uid,)).fetchone()
+    favorites = con.execute("SELECT COUNT(*) FROM annotations WHERE user_id=? AND starred_at IS NOT NULL",
+                            (uid,)).fetchone()[0]
+    top = con.execute(
+        "SELECT t.artist_id AS id, t.artist AS name, COUNT(*) AS n FROM plays p JOIN tracks t ON t.id = p.track_id "
+        "WHERE p.user_id=? AND p.played_at >= ? GROUP BY t.artist_id ORDER BY n DESC LIMIT 1",
+        (uid, now() - 30 * 86400)).fetchone()
+    result = {
+        "name": user["name"] or user["username"],
+        "plays": totals["plays"], "seconds": round(totals["secs"]), "favorites": favorites,
+        "topArtist": {"id": top["id"], "name": top["name"], "plays": top["n"]} if top else None,
+    }
+    if user["is_admin"]:
+        result["admin"] = {
+            "pendingUploads": con.execute("SELECT COUNT(*) FROM uploads WHERE status='pending'").fetchone()[0],
+            "openSuggestions": con.execute("SELECT COUNT(*) FROM suggestions WHERE status='open'").fetchone()[0],
+            "pendingInvites": con.execute("SELECT COUNT(*) FROM invites WHERE expires_at IS NULL OR expires_at >= ?",
+                                          (now(),)).fetchone()[0],
+            "scanning": scanner.scanning, "lastScan": scanner.last_scan, "lastError": scanner.last_error,
+            "tracks": con.execute("SELECT COUNT(*) FROM tracks").fetchone()[0],
+        }
+    return result

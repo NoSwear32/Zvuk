@@ -62,10 +62,17 @@ class Base(unittest.TestCase):
         return r.json()
 
     def make_user(self, name, password="password1", **flags):
+        """Admin creates an invite, then the new person claims it with a username and password."""
         self.login()
-        r = self.client.post("/api/users", json={"username": name, "password": password, **flags}, headers=WEB)
+        r = self.client.post("/api/invites", json={"name": name.title(), "expiresDays": 7, **flags}, headers=WEB)
         self.assertEqual(r.status_code, 200, r.text)
-        return r.json()
+        key = r.json()["key"]
+        with TestClient(self.app) as other:
+            r = other.post("/api/invite/redeem", json={"key": key, "username": name, "password": password},
+                           headers=WEB)
+            self.assertEqual(r.status_code, 200, r.text)
+        users = self.client.get("/api/users").json()["users"]
+        return next(u for u in users if u["username"] == name)
 
 
 class LibraryTests(Base):
@@ -265,14 +272,17 @@ class AuthTests(Base):
         self.assertEqual(other.get("/api/users").status_code, 403)
         self.assertEqual(self.sub("getUser", user="ana", password="password1", username="admin",
                                   expect_ok=False)["error"]["code"], 50)
-        r = self.client.patch(f"/api/users/{u['id']}", json={"password": "newpassword"}, headers=WEB)
+        r = self.client.post(f"/api/users/{u['id']}/logout", headers=WEB)
         self.assertEqual(r.status_code, 200)
+        self.assertEqual(other.get("/api/me").status_code, 401)  # admin ended ana's web sessions
+        self.login(other, "ana", "password1")
+        self.client.post(f"/api/users/{u['id']}/temp-password", headers=WEB)
         self.assertEqual(other.get("/api/me").status_code, 401)  # sessions ended after reset
+        self.sub("ping", user="ana", password="password1", expect_ok=False)  # old password gone
+        u2 = self.client.post(f"/api/users/{u['id']}/temp-password", headers=WEB).json()
+        self.login(other, "ana", u2["password"])
+        other.post("/api/me/password", json={"new": "newpassword"}, headers=WEB)
         self.sub("ping", user="ana", password="newpassword")
-        r = self.client.post("/api/users", json={"username": "ana", "password": "password1"}, headers=WEB)
-        self.assertEqual(r.status_code, 400)
-        r = self.client.post("/api/users", json={"username": "bo b", "password": "password1"}, headers=WEB)
-        self.assertEqual(r.status_code, 400)
         me = self.client.get("/api/me").json()
         self.assertEqual(self.client.delete(f"/api/users/{me['id']}", headers=WEB).status_code, 400)
         self.assertEqual(self.client.delete(f"/api/users/{u['id']}", headers=WEB).status_code, 200)
@@ -288,6 +298,190 @@ class AuthTests(Base):
         r = self.client.post("/api/me/password", json={"current": ADMIN_PW, "new": "brandnew123"}, headers=WEB)
         self.assertEqual(r.status_code, 200)
         self.sub("ping", password="brandnew123")
+
+
+class AccountTests(Base):
+    def invite(self, **body):
+        self.login()
+        body.setdefault("name", "Amra Hodžić")
+        r = self.client.post("/api/invites", json=body, headers=WEB)
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def test_invite_key_flow(self):
+        inv = self.invite(canUpload=True, expiresDays=30)
+        self.assertEqual(len(inv["key"]), 40)
+        self.assertTrue(inv["key"].isalnum())
+        new = TestClient(self.app)
+        r = new.post("/api/invite/check", json={"key": "x" * 40}, headers=WEB)
+        self.assertEqual(r.status_code, 400)
+        r = new.post("/api/invite/check", json={"key": f"  {inv['key']} "}, headers=WEB)
+        self.assertEqual(r.json()["name"], "Amra Hodžić")
+        # username taken -> refused, key still usable
+        r = new.post("/api/invite/redeem", json={"key": inv["key"], "username": "admin", "password": "password1"},
+                     headers=WEB)
+        self.assertEqual(r.status_code, 400)
+        r = new.post("/api/invite/redeem", json={"key": inv["key"], "username": "amra", "password": "short"},
+                     headers=WEB)
+        self.assertEqual(r.status_code, 400)
+        r = new.post("/api/invite/redeem", json={"key": inv["key"], "username": "amra", "password": "password1"},
+                     headers=WEB)
+        self.assertEqual(r.status_code, 200, r.text)
+        me = new.get("/api/me").json()
+        self.assertEqual((me["username"], me["name"], me["canUpload"], me["canSuggest"]),
+                         ("amra", "Amra Hodžić", True, False))
+        # the key works only once
+        r = TestClient(self.app).post("/api/invite/redeem", json={"key": inv["key"], "username": "amra2",
+                                                                  "password": "password1"}, headers=WEB)
+        self.assertEqual(r.status_code, 400)
+        data = self.client.get("/api/users").json()
+        self.assertEqual(data["invites"], [])
+        amra = next(u for u in data["users"] if u["username"] == "amra")
+        self.assertEqual(amra["name"], "Amra Hodžić")
+        self.assertIn("created", amra)
+        # users cannot rename themselves; the admin can
+        self.assertEqual(new.patch(f"/api/users/{amra['id']}", json={"name": "X"}, headers=WEB).status_code, 403)
+        r = self.client.patch(f"/api/users/{amra['id']}", json={"name": "Amra H."}, headers=WEB)
+        self.assertEqual(r.json()["name"], "Amra H.")
+        self.assertEqual(new.get("/api/dashboard").json()["name"], "Amra H.")
+        new.close()
+
+    def test_expired_and_renewed_key(self):
+        inv = self.invite(expiresDays=1)
+        from zvuk import db
+        db.get().execute("UPDATE invites SET expires_at=1 WHERE id=?", (inv["id"],))
+        r = self.client.post("/api/invite/check", json={"key": inv["key"]}, headers=WEB)
+        self.assertEqual(r.status_code, 400)
+        self.assertTrue(self.client.get("/api/users").json()["invites"][0]["expired"])
+        renewed = self.client.post(f"/api/invites/{inv['id']}/key", json={"expiresDays": 0}, headers=WEB).json()
+        self.assertIsNone(renewed["expires"])
+        self.assertNotEqual(renewed["key"], inv["key"])
+        r = self.client.post("/api/invite/check", json={"key": renewed["key"]}, headers=WEB)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(self.client.post("/api/invites", json={"name": "A", "expiresDays": 3},
+                                          headers=WEB).status_code, 400)
+        self.assertEqual(self.client.post("/api/invites", json={"name": "  ", "expiresDays": 7},
+                                          headers=WEB).status_code, 400)
+        self.client.delete(f"/api/invites/{inv['id']}", headers=WEB)
+        self.assertEqual(self.client.get("/api/users").json()["invites"], [])
+
+    def test_wrong_keys_are_rate_limited(self):
+        for _ in range(30):
+            TestClient(self.app).post("/api/invite/check", json={"key": "y" * 40}, headers=WEB)
+        r = self.client.post("/api/invite/check", json={"key": "y" * 40}, headers=WEB)
+        self.assertEqual(r.status_code, 429)
+
+    def test_lock_and_unlock(self):
+        u = self.make_user("ana")
+        other = TestClient(self.app)
+        self.login(other, "ana", "password1")
+        self.client.patch(f"/api/users/{u['id']}", json={"locked": True}, headers=WEB)
+        self.assertEqual(other.get("/api/me").status_code, 401)
+        r = other.post("/api/login", json={"username": "ana", "password": "password1"}, headers=WEB)
+        self.assertEqual(r.status_code, 403)
+        self.assertIn("locked", self.sub("ping", user="ana", password="password1", expect_ok=False)["error"]["message"])
+        me = self.client.get("/api/me").json()
+        self.assertEqual(self.client.patch(f"/api/users/{me['id']}", json={"locked": True},
+                                           headers=WEB).status_code, 400)
+        self.client.patch(f"/api/users/{u['id']}", json={"locked": False}, headers=WEB)
+        self.login(other, "ana", "password1")
+        self.sub("ping", user="ana", password="password1")
+        other.close()
+
+    def test_temporary_password_must_be_changed(self):
+        u = self.make_user("ana")
+        temp = self.client.post(f"/api/users/{u['id']}/temp-password", headers=WEB).json()["password"]
+        other = TestClient(self.app)
+        me = self.login(other, "ana", temp)
+        self.assertTrue(me["mustChangePassword"])
+        self.assertEqual(other.get("/api/dashboard").status_code, 403)
+        self.assertEqual(other.get("/rest/ping", params={"f": "json"}, headers=WEB)
+                         .json()["subsonic-response"]["status"], "failed")
+        self.assertEqual(self.sub("ping", user="ana", password=temp, expect_ok=False)["error"]["code"], 40)
+        r = other.post("/api/me/password", json={"new": temp}, headers=WEB)
+        self.assertEqual(r.status_code, 400)  # must differ from the temporary one
+        r = other.post("/api/me/password", json={"new": "mynewpass1"}, headers=WEB)
+        self.assertEqual(r.status_code, 200)
+        self.assertFalse(other.get("/api/me").json()["mustChangePassword"])
+        self.assertEqual(other.get("/api/dashboard").status_code, 200)
+        self.sub("ping", user="ana", password="mynewpass1")
+        other.close()
+
+    def test_dashboard(self):
+        song = self.sub("search3", query="ruza")["searchResult3"]["song"][0]
+        self.sub("scrobble", id=song["id"])
+        self.sub("star", id=song["id"])
+        self.login()
+        d = self.client.get("/api/dashboard").json()
+        self.assertEqual((d["name"], d["plays"], d["favorites"]), ("admin", 1, 1))
+        self.assertEqual(d["topArtist"]["name"], "Dino Merlin")
+        self.assertEqual(d["admin"]["pendingUploads"], 0)
+        self.make_user("ana")
+        other = TestClient(self.app)
+        self.login(other, "ana", "password1")
+        d = other.get("/api/dashboard").json()
+        self.assertEqual((d["name"], d["plays"], d["topArtist"]), ("Ana", 0, None))
+        self.assertNotIn("admin", d)
+        other.close()
+
+    def test_suggestions(self):
+        self.make_user("ana", canSuggest=True)
+        self.make_user("bob", canSuggest=True)
+        self.make_user("eve")
+        clients = {}
+        for name in ("ana", "bob", "eve"):
+            clients[name] = TestClient(self.app)
+            self.login(clients[name], name, "password1")
+        ana, bob, eve = clients["ana"], clients["bob"], clients["eve"]
+        self.assertFalse(eve.get("/api/me").json()["canSuggest"])
+        self.assertEqual(eve.get("/api/suggestions").status_code, 403)
+        self.assertEqual(eve.post("/api/suggestions", json={"title": "x"}, headers=WEB).status_code, 403)
+        self.assertEqual(ana.post("/api/suggestions", json={"artist": "A"}, headers=WEB).status_code, 400)
+        self.assertEqual(ana.post("/api/suggestions", json={"title": "T", "url": "javascript:alert(1)"},
+                                  headers=WEB).status_code, 400)
+        s1 = ana.post("/api/suggestions", json={"title": " Kad zamirišu jorgovani ", "artist": "Silvana",
+                                                "url": "youtube.com/watch?v=abc", "comment": "pls"},
+                      headers=WEB).json()
+        self.assertEqual((s1["title"], s1["url"], s1["status"]),
+                         ("Kad zamirišu jorgovani", "https://youtube.com/watch?v=abc", "open"))
+        bob.post("/api/suggestions", json={"title": "Other"}, headers=WEB)
+        self.assertEqual([x["title"] for x in ana.get("/api/suggestions").json()], ["Kad zamirišu jorgovani"])
+        self.login()
+        self.assertEqual(len(self.client.get("/api/suggestions").json()), 2)
+        self.assertEqual(self.client.get("/api/library").json()["openSuggestions"], 2)
+        self.assertEqual(ana.patch(f"/api/suggestions/{s1['id']}", json={"status": "added"},
+                                   headers=WEB).status_code, 403)
+        r = self.client.patch(f"/api/suggestions/{s1['id']}", json={"status": "added"}, headers=WEB)
+        self.assertEqual(r.json()["status"], "added")
+        self.assertEqual(ana.get("/api/suggestions").json()[0]["status"], "added")
+        self.assertEqual(bob.delete(f"/api/suggestions/{s1['id']}", headers=WEB).status_code, 404)
+        self.assertEqual(ana.delete(f"/api/suggestions/{s1['id']}", headers=WEB).status_code, 200)
+        self.assertEqual(ana.get("/api/suggestions").json(), [])
+        for c in clients.values():
+            c.close()
+
+
+class MigrationTests(unittest.TestCase):
+    def test_old_database_gets_new_columns(self):
+        import sqlite3
+        tmp = Path(tempfile.mkdtemp(prefix="zvuk-mig-"))
+        (tmp / "music").mkdir()
+        (tmp / "data").mkdir()
+        con = sqlite3.connect(tmp / "data" / "zvuk.db")
+        con.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE, "
+                    "password_enc TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0, can_upload INTEGER NOT NULL "
+                    "DEFAULT 0, can_download INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, last_seen INTEGER)")
+        con.commit()
+        con.close()
+        auth.reset_cipher()
+        settings = config.Settings(music_dir=tmp / "music", data_dir=tmp / "data", upload_dir=tmp / "data" / "up",
+                                   admin_password=ADMIN_PW)
+        create_app(settings, start_scanner=False)
+        from zvuk import db
+        cols = {r["name"] for r in db.get().execute("PRAGMA table_info(users)")}
+        self.assertTrue({"name", "locked", "must_change_password", "can_suggest"} <= cols)
+        self.assertEqual(db.get().execute("SELECT name FROM users").fetchone()[0], "admin")
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 class UserDataTests(Base):

@@ -178,6 +178,8 @@ def _authenticate(ctx: Ctx) -> None:
         if token and (request.headers.get("x-zvuk-client") or ctx.method in COOKIE_OK_WITHOUT_HEADER):
             user = auth.session_user(token)
             if user:
+                if user["must_change_password"]:
+                    raise SubsonicError(50, "Set a new password first")
                 ctx.user = user
                 return
         if ctx.get("apiKey"):
@@ -205,6 +207,10 @@ def _authenticate(ctx: Ctx) -> None:
         auth.login_failed(ip, username)
         raise SubsonicError(40, "Wrong username or password")
     auth.login_ok(ip, username)
+    if user["locked"]:
+        raise SubsonicError(40, "This account is locked")
+    if user["must_change_password"]:
+        raise SubsonicError(40, "Log in on the Zvuk website and set a new password first")
     ctx.user = user
 
 

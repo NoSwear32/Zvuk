@@ -9,30 +9,99 @@ import * as A from './admin.js';
 const root = document.getElementById('app');
 
 // ---------------------------------------------------------------- login
-function loginScreen(message = '') {
-  const user = h('input', { class: 'input', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', required: true });
-  const pass = h('input', { class: 'input', type: 'password', autocomplete: 'current-password', required: true });
-  const err = h('div', { class: 'login-error', role: 'alert', text: message });
-  const btn = h('button', { class: 'btn primary', type: 'submit', text: 'Log in', style: { justifyContent: 'center' } });
-  const form = h('form', { class: 'login-card' },
-    h('h1', {}, h('img', { src: '/static/icon.svg', alt: '' }), 'Zvuk'),
-    h('label', { class: 'field' }, 'Username', user),
-    h('label', { class: 'field' }, 'Password', pass), err, btn);
+function card(...children) {
+  const form = h('form', { class: 'login-card' }, h('h1', {}, h('img', { src: '/static/icon.svg', alt: '' }), 'Zvuk'), ...children);
+  root.className = '';
+  root.replaceChildren(h('div', { class: 'login-wrap' }, form));
+  return form;
+}
+
+function submitBtn(text) {
+  return h('button', { class: 'btn primary', type: 'submit', text, style: { justifyContent: 'center' } });
+}
+
+function onSubmit(form, btn, err, work) {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     btn.disabled = true;
     err.textContent = '';
-    try {
-      const me = await api('/login', { method: 'POST', json: { username: user.value.trim(), password: pass.value } });
-      start(me);
-    } catch (ex) {
-      err.textContent = ex.message;
-      pass.select();
-    } finally { btn.disabled = false; }
+    try { await work(); } catch (ex) { err.textContent = ex.message; } finally { btn.disabled = false; }
   });
-  root.className = '';
-  root.replaceChildren(h('div', { class: 'login-wrap' }, form));
+}
+
+function loginScreen(message = '') {
+  const user = h('input', { class: 'input', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', required: true });
+  const pass = h('input', { class: 'input', type: 'password', autocomplete: 'current-password', required: true });
+  const err = h('div', { class: 'login-error', role: 'alert', text: message });
+  const btn = submitBtn('Log in');
+  const form = card(
+    h('label', { class: 'field' }, 'Username', user),
+    h('label', { class: 'field' }, 'Password', pass), err, btn,
+    h('button', { class: 'link-btn', type: 'button', onclick: () => keyScreen(), text: 'I have an invite key' }));
+  onSubmit(form, btn, err, async () => {
+    try {
+      start(await api('/login', { method: 'POST', json: { username: user.value.trim(), password: pass.value } }));
+    } catch (ex) { pass.select(); throw ex; }
+  });
   setTimeout(() => user.focus(), 30);
+}
+
+/** New account: paste the key from the admin, then choose a username and password. */
+function keyScreen() {
+  const keyInput = h('textarea', { class: 'input mono', rows: 2, required: true, spellcheck: 'false', autocomplete: 'off',
+    placeholder: 'Paste the 40-character key you received' });
+  const err = h('div', { class: 'login-error', role: 'alert' });
+  const btn = submitBtn('Continue');
+  const form = card(h('p', { class: 'muted', style: { margin: 0 }, text: 'Create your account with the key the admin sent you.' }),
+    h('label', { class: 'field' }, 'Invite key', keyInput), err, btn,
+    h('button', { class: 'link-btn', type: 'button', onclick: () => loginScreen(), text: 'Back to log in' }));
+  onSubmit(form, btn, err, async () => {
+    const key = keyInput.value.replace(/\s+/g, '');
+    const inv = await api('/invite/check', { method: 'POST', json: { key } });
+    chooseAccountScreen(key, inv.name);
+  });
+  setTimeout(() => keyInput.focus(), 30);
+}
+
+function chooseAccountScreen(key, name) {
+  const user = h('input', { class: 'input', autocomplete: 'username', autocapitalize: 'none', spellcheck: 'false', required: true, maxlength: 32 });
+  const pass = h('input', { class: 'input', type: 'password', autocomplete: 'new-password', required: true });
+  const pass2 = h('input', { class: 'input', type: 'password', autocomplete: 'new-password', required: true });
+  const err = h('div', { class: 'login-error', role: 'alert' });
+  const btn = submitBtn('Create account');
+  const form = card(h('p', { style: { margin: 0, fontSize: '17px' } }, 'Welcome, ', h('b', { text: name }), '!'),
+    h('p', { class: 'muted', style: { margin: 0 }, text: 'Choose the username and password you will log in with.' }),
+    h('label', { class: 'field' }, 'Username (letters, digits, . _ -)', user),
+    h('label', { class: 'field' }, 'Password (at least 8 characters)', pass),
+    h('label', { class: 'field' }, 'Repeat password', pass2), err, btn,
+    h('button', { class: 'link-btn', type: 'button', onclick: () => loginScreen(), text: 'Cancel' }));
+  onSubmit(form, btn, err, async () => {
+    if (pass.value !== pass2.value) throw new Error('The passwords do not match.');
+    start(await api('/invite/redeem', { method: 'POST', json: { key, username: user.value.trim(), password: pass.value } }));
+  });
+  setTimeout(() => user.focus(), 30);
+}
+
+/** After a temporary password: nothing else works until a new password is set. */
+function newPasswordScreen(me) {
+  const pass = h('input', { class: 'input', type: 'password', autocomplete: 'new-password', required: true });
+  const pass2 = h('input', { class: 'input', type: 'password', autocomplete: 'new-password', required: true });
+  const err = h('div', { class: 'login-error', role: 'alert' });
+  const btn = submitBtn('Save password');
+  const form = card(h('p', { style: { margin: 0, fontSize: '17px' } }, 'Hi ', h('b', { text: me.name }), '!'),
+    h('p', { class: 'muted', style: { margin: 0 }, text: 'You logged in with a temporary password. Please choose your own password now.' }),
+    h('label', { class: 'field' }, 'New password (at least 8 characters)', pass),
+    h('label', { class: 'field' }, 'Repeat new password', pass2), err, btn,
+    h('button', {
+      class: 'link-btn', type: 'button', text: 'Log out',
+      onclick: async () => { try { await api('/logout', { method: 'POST' }); } catch (e) { /* ignore */ } loginScreen(); },
+    }));
+  onSubmit(form, btn, err, async () => {
+    if (pass.value !== pass2.value) throw new Error('The passwords do not match.');
+    await api('/me/password', { method: 'POST', json: { new: pass.value } });
+    start(await api('/me'));
+  });
+  setTimeout(() => pass.focus(), 30);
 }
 
 // ---------------------------------------------------------------- routes
@@ -55,6 +124,7 @@ const ROUTES = [
   ['playlist/:id', V.playlist, 'playlists'],
   ['search', V.search, ''],
   ['upload', A.upload, 'upload', 'upload'],
+  ['suggestions', A.suggestions, 'suggestions', 'suggest'],
   ['my-uploads', A.myUploads, 'upload', 'upload'],
   ['admin/review', A.review, 'admin/review', 'admin'],
   ['admin/users', A.users, 'admin/users', 'admin'],
@@ -89,7 +159,8 @@ async function route() {
   const token = ++renderToken;
   document.querySelector('.layout')?.classList.remove('nav-open');
   document.querySelectorAll('.nav a').forEach((a) => a.classList.toggle('active', !!m && a.dataset.nav === m.nav && m.nav !== ''));
-  if (!m || (m.need === 'admin' && !app.me.isAdmin) || (m.need === 'upload' && !app.me.canUpload)) {
+  if (!m || (m.need === 'admin' && !app.me.isAdmin) || (m.need === 'upload' && !app.me.canUpload)
+    || (m.need === 'suggest' && !app.me.canSuggest)) {
     view.replaceChildren(h('div', { class: 'empty' }, icon('warning'), 'Page not found.'));
     return;
   }
@@ -125,9 +196,11 @@ async function refreshPlaylists() {
 async function refreshBadges() {
   if (!app.me.isAdmin) return;
   try {
-    const pending = (await api('/library')).pendingUploads;
-    const badge = document.getElementById('review-badge');
-    if (badge) { badge.textContent = pending; badge.classList.toggle('hidden', !pending); }
+    const lib = await api('/library');
+    for (const [id, n] of [['review-badge', lib.pendingUploads], ['suggest-badge', lib.openSuggestions]]) {
+      const badge = document.getElementById(id);
+      if (badge) { badge.textContent = n; badge.classList.toggle('hidden', !n); }
+    }
   } catch (e) { /* ignore */ }
 }
 
@@ -149,7 +222,10 @@ function sidebar() {
       navLink('#/history', 'history', 'Listening history', 'history'),
       navLink('#/playlists', 'playlist', 'Playlists', 'playlists'),
       h('div', { id: 'nav-playlists' }),
-      me.canUpload ? [h('h4', { text: 'Share' }), navLink('#/upload', 'upload', 'Upload music', 'upload')] : null,
+      me.canUpload || me.canSuggest ? h('h4', { text: 'Share' }) : null,
+      me.canUpload ? navLink('#/upload', 'upload', 'Upload music', 'upload') : null,
+      me.canSuggest ? h('a', { href: '#/suggestions', dataset: { nav: 'suggestions' } }, icon('bulb'), h('span', { text: 'Suggestions' }),
+        h('span', { class: 'badge hidden', id: 'suggest-badge' })) : null,
       me.isAdmin ? [h('h4', { text: 'Admin' }),
         h('a', { href: '#/admin/review', dataset: { nav: 'admin/review' } }, icon('inbox'), h('span', { text: 'Review uploads' }),
           h('span', { class: 'badge hidden', id: 'review-badge' })),
@@ -171,8 +247,8 @@ function topbar() {
     iconBtn('menu', 'Menu', () => document.querySelector('.layout').classList.toggle('nav-open'), 'menu-btn'),
     h('div', { class: 'search' }, icon('search'), input),
     h('div', { class: 'spacer' }),
-    h('a', { class: 'user-chip', href: '#/settings', title: 'Settings' }, h('span', { class: 'name', text: app.me.username }),
-      h('span', { class: 'avatar', text: app.me.username.slice(0, 1) })));
+    h('a', { class: 'user-chip', href: '#/settings', title: 'Settings' }, h('span', { class: 'name', text: app.me.name }),
+      h('span', { class: 'avatar', text: app.me.name.slice(0, 1) })));
 }
 
 // ---------------------------------------------------------------- player bar
@@ -328,6 +404,7 @@ function highlightLyrics() {
 
 // ---------------------------------------------------------------- start
 function start(me) {
+  if (me.mustChangePassword) { app.me = null; newPasswordScreen(me); return; }
   app.me = me;
   if (!app.player) {
     app.player = new Player(me);

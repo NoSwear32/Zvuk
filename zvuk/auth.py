@@ -100,21 +100,103 @@ def get_user_by_id(user_id: int) -> sqlite3.Row | None:
     return db.get().execute("SELECT * FROM users WHERE id=?", (user_id,)).fetchone()
 
 
-def create_user(username: str, password: str, *, is_admin=False, can_upload=False, can_download=True) -> int:
+def validate_name(name: str) -> str:
+    name = " ".join((name or "").split())
+    if not name:
+        raise AuthError("Please enter a name.")
+    if len(name) > 60:
+        raise AuthError("The name is too long (60 characters at most).")
+    return name
+
+
+def create_user(username: str, password: str, *, name: str = "", is_admin=False, can_upload=False,
+                can_download=True, can_suggest=False) -> int:
     username = validate_username(username)
     validate_password(password)
     if get_user(username):
         raise AuthError("That username is taken.")
     cur = db.get().execute(
-        "INSERT INTO users(username, password_enc, is_admin, can_upload, can_download, created_at) VALUES (?,?,?,?,?,?)",
-        (username, encrypt_password(password), int(is_admin), int(can_upload), int(can_download), now()),
+        "INSERT INTO users(username, password_enc, name, is_admin, can_upload, can_download, can_suggest, created_at) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        (username, encrypt_password(password), validate_name(name or username), int(is_admin), int(can_upload),
+         int(can_download), int(can_suggest), now()),
     )
     return cur.lastrowid
 
 
-def set_password(user_id: int, password: str) -> None:
+def set_password(user_id: int, password: str, must_change: bool = False) -> None:
     validate_password(password)
-    db.get().execute("UPDATE users SET password_enc=? WHERE id=?", (encrypt_password(password), user_id))
+    db.get().execute("UPDATE users SET password_enc=?, must_change_password=? WHERE id=?",
+                     (encrypt_password(password), int(must_change), user_id))
+
+
+_TEMP_ALPHABET = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # no 0/O, 1/l/I
+_KEY_ALPHABET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+KEY_LENGTH = 40
+
+
+def temporary_password() -> str:
+    """Easy to read out loud, e.g. 'k7Qm-xP2a-Rt9w'."""
+    return "-".join("".join(secrets.choice(_TEMP_ALPHABET) for _ in range(4)) for _ in range(3))
+
+
+def set_temporary_password(user_id: int) -> str:
+    pw = temporary_password()
+    set_password(user_id, pw, must_change=True)
+    db.get().execute("DELETE FROM sessions WHERE user_id=?", (user_id,))
+    return pw
+
+
+# ---------------------------------------------------------------- invites (accounts claimed with a key)
+def _key_hash(key: str) -> str:
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
+def new_invite_key(invite_id: int, expires_days: int) -> str:
+    """Give an invite a fresh key (the old one stops working). Returns the key; only its hash is stored."""
+    key = "".join(secrets.choice(_KEY_ALPHABET) for _ in range(KEY_LENGTH))
+    ts = now()
+    db.get().execute("UPDATE invites SET key_hash=?, expires_days=?, expires_at=?, created_at=? WHERE id=?",
+                     (_key_hash(key), expires_days, ts + expires_days * 86400 if expires_days > 0 else None, ts,
+                      invite_id))
+    return key
+
+
+def create_invite(name: str, *, created_by: str, expires_days: int, is_admin=False, can_upload=False,
+                  can_download=True, can_suggest=False) -> tuple[int, str]:
+    name = validate_name(name)
+    if expires_days not in (0, 1, 7, 30):
+        raise AuthError("Expiry must be 1, 7 or 30 days, or never.")
+    invite_id = db.get().execute(
+        "INSERT INTO invites(name, key_hash, is_admin, can_upload, can_download, can_suggest, created_at, created_by) "
+        "VALUES (?,?,?,?,?,?,?,?)",
+        (name, secrets.token_hex(32), int(is_admin), int(can_upload), int(can_download), int(can_suggest), now(),
+         created_by)).lastrowid
+    return invite_id, new_invite_key(invite_id, expires_days)
+
+
+def find_invite(key: str) -> sqlite3.Row | None:
+    key = (key or "").strip()
+    if len(key) != KEY_LENGTH:
+        return None
+    row = db.get().execute("SELECT * FROM invites WHERE key_hash=?", (_key_hash(key),)).fetchone()
+    if row is None or (row["expires_at"] is not None and row["expires_at"] < now()):
+        return None
+    return row
+
+
+def redeem_invite(key: str, username: str, password: str) -> int:
+    """Create the account from an invite (the key then stops working). Returns the new user id."""
+    con = db.get()
+    with db.transaction(con):
+        inv = find_invite(key)
+        if inv is None:
+            raise AuthError("This key is not valid or has expired. Ask the admin for a new one.")
+        uid = create_user(username, password, name=inv["name"], is_admin=bool(inv["is_admin"]),
+                          can_upload=bool(inv["can_upload"]), can_download=bool(inv["can_download"]),
+                          can_suggest=bool(inv["can_suggest"]))
+        con.execute("DELETE FROM invites WHERE id=?", (inv["id"],))
+    return uid
 
 
 def ensure_admin() -> None:
@@ -130,7 +212,7 @@ def ensure_admin() -> None:
             log.warning("ZVUK_ADMIN_PASSWORD is shorter than %d characters, generating one instead", MIN_PASSWORD)
         password = secrets.token_urlsafe(12)
         generated = True
-    create_user(cfg.admin_user, password, is_admin=True, can_upload=True)
+    create_user(cfg.admin_user, password, is_admin=True, can_upload=True, can_suggest=True)
     if generated:
         banner = "=" * 64
         log.warning("\n%s\n First start: created admin account\n   username: %s\n   password: %s\n"
@@ -165,7 +247,7 @@ def session_user(token: str | None) -> sqlite3.Row | None:
     con = db.get()
     row = con.execute(
         "SELECT u.*, s.expires_at AS session_expires FROM sessions s JOIN users u ON u.id = s.user_id "
-        "WHERE s.token_hash=?", (_hash(token),)).fetchone()
+        "WHERE s.token_hash=? AND u.locked=0", (_hash(token),)).fetchone()
     if row is None:
         return None
     ts = now()

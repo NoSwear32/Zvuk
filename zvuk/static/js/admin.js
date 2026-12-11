@@ -2,6 +2,7 @@
 import { api, uploadFile, list } from './api.js';
 import {
   h, icon, iconBtn, cover, fmtTime, fmtSize, fmtDate, plural, toast, showError, confirmDialog, dialog, debounce,
+  secretBox,
 } from './ui.js';
 import { app, empty } from './components.js';
 
@@ -330,59 +331,253 @@ async function reviewHistory() {
 }
 
 // ---------------------------------------------------------------- users (admin)
+const EXPIRY = [['1', '1 day'], ['7', '7 days'], ['30', '30 days'], ['0', 'Never']];
+
+function rightsBadges(u) {
+  return h('div', { class: 'row', style: { flexWrap: 'wrap', gap: '4px' } },
+    u.isAdmin ? h('span', { class: 'badge-s admin', text: 'Admin' }) : null,
+    u.canUpload || u.isAdmin ? h('span', { class: 'badge-s', text: 'Upload' }) : null,
+    u.canSuggest || u.isAdmin ? h('span', { class: 'badge-s', text: 'Suggestions' }) : null,
+    u.canDownload ? h('span', { class: 'badge-s', text: 'Download' }) : null);
+}
+
+function rightsInputs(u) {
+  const own = u && u.id === app.me.id;
+  const boxes = {
+    canUpload: h('input', { type: 'checkbox', checked: u ? u.canUpload : false }),
+    canSuggest: h('input', { type: 'checkbox', checked: u ? u.canSuggest : false }),
+    canDownload: h('input', { type: 'checkbox', checked: u ? u.canDownload : true }),
+    isAdmin: h('input', { type: 'checkbox', checked: u ? u.isAdmin : false, disabled: own }),
+  };
+  const labels = [
+    h('label', { class: 'check' }, boxes.canUpload, 'Can upload music (goes to your review queue)'),
+    h('label', { class: 'check' }, boxes.canSuggest, 'Can see Suggestions and suggest music'),
+    h('label', { class: 'check' }, boxes.canDownload, 'Can download files'),
+    h('label', { class: 'check' }, boxes.isAdmin, 'Admin (all rights, manage users, review uploads)'),
+  ];
+  const values = () => Object.fromEntries(Object.entries(boxes).map(([k, b]) => [k, b.checked]));
+  return { labels, values };
+}
+
+function expirySelect(value = '7') {
+  return h('select', { class: 'input' }, EXPIRY.map(([v, t]) => h('option', { value: v, text: t, selected: v === String(value) })));
+}
+
+function expiryText(inv) {
+  if (inv.expired) return 'expired';
+  return inv.expires ? `until ${fmtDate(inv.expires)}` : 'never expires';
+}
+
+async function showKey(title, name, key, expires) {
+  await dialog(title, h('div', { class: 'form-grid' },
+    h('p', { style: { margin: 0 } }, 'Send this key to ', h('b', { text: name }), '. On the login page they click ',
+      h('b', { text: 'I have an invite key' }), ', paste it, and choose their own username and password.'),
+    secretBox(key),
+    h('p', { class: 'faint', style: { margin: 0 },
+      text: `The key works once and ${expires ? `expires on ${fmtDate(expires)}` : 'does not expire'}. It is shown only now; if it gets lost, make a new one.` })),
+  [{ label: 'Done', value: true, primary: true }]);
+}
+
+async function tempPassword(u) {
+  if (!await confirmDialog('Temporary password', `Create a temporary password for ${u.name}? Their current password stops working and they are logged out everywhere. At the next login they must choose a new password.`, 'Create')) return;
+  try {
+    const { password } = await api(`/users/${u.id}/temp-password`, { method: 'POST' });
+    await dialog('Temporary password', h('div', { class: 'form-grid' },
+      h('p', { style: { margin: 0 } }, 'Send this to ', h('b', { text: u.name }), ` (username `, h('b', { text: u.username }), ').'),
+      secretBox(password),
+      h('p', { class: 'faint', style: { margin: 0 }, text: 'It is shown only now. Phone apps work again once they have set their new password on the website.' })),
+    [{ label: 'Done', value: true, primary: true }]);
+    reload();
+  } catch (e) { showError(e); }
+}
+
+async function setLocked(u, locked) {
+  if (locked && !await confirmDialog('Lock account', `Lock ${u.name}'s account? They are logged out everywhere and cannot log in (website or apps) until you unlock it. Nothing is deleted.`, 'Lock', true)) return;
+  try {
+    await api(`/users/${u.id}`, { method: 'PATCH', json: { locked } });
+    toast(locked ? 'Account locked' : 'Account unlocked');
+    reload();
+  } catch (e) { showError(e); }
+}
+
+async function logoutUser(u) {
+  const own = u.id === app.me.id;
+  if (!await confirmDialog('Log out', own ? 'Log out all your other browsers? This one stays logged in.'
+    : `Log ${u.name} out of the website on all devices? Phone apps keep working, because they send the password with each request; lock the account to stop those too.`, 'Log out')) return;
+  try { await api(`/users/${u.id}/logout`, { method: 'POST' }); toast('Logged out'); } catch (e) { showError(e); }
+}
+
 export async function users() {
-  const rows = await api('/users');
-  const el = h('div', {}, head('Users', plural(rows.length, 'account'),
-    h('button', { class: 'btn primary', type: 'button', onclick: () => editUser(null) }, icon('add'), 'New user')));
-  el.append(h('table', { class: 'table' },
-    h('thead', {}, h('tr', {}, ['User', 'Rights', 'Last seen', ''].map((t) => h('th', { text: t })))),
-    h('tbody', {}, rows.map((u) => h('tr', {},
-      h('td', {}, h('b', { text: u.username }), u.id === app.me.id ? h('span', { class: 'faint', text: ' (you)' }) : null),
-      h('td', {}, h('div', { class: 'row' },
-        u.isAdmin ? h('span', { class: 'badge-s admin', text: 'Admin' }) : null,
-        u.canUpload || u.isAdmin ? h('span', { class: 'badge-s', text: 'Upload' }) : null,
-        u.canDownload ? h('span', { class: 'badge-s', text: 'Download' }) : null)),
+  const { users: rows, invites } = await api('/users');
+  const el = h('div', {}, head('Users', `${plural(rows.length, 'account')}${invites.length ? ` · ${plural(invites.length, 'invite')} not used yet` : ''}`,
+    h('button', { class: 'btn primary', type: 'button', onclick: () => newAccount() }, icon('add'), 'New account')));
+  const tbody = h('tbody');
+  for (const u of rows) {
+    const own = u.id === app.me.id;
+    tbody.append(h('tr', {},
+      h('td', {}, h('b', { text: u.username }), own ? h('span', { class: 'faint', text: ' (you)' }) : null),
+      h('td', {}, u.name, u.locked ? h('span', { class: 'badge-s locked', text: 'Locked', style: { marginLeft: '6px' } }) : null,
+        u.mustChangePassword ? h('span', { class: 'badge-s invite', text: 'Temp. password', style: { marginLeft: '6px' } }) : null),
+      h('td', {}, rightsBadges(u)),
       h('td', { class: 'faint', text: u.lastSeen ? fmtDate(u.lastSeen) : 'never' }),
-      h('td', { style: { textAlign: 'right', whiteSpace: 'nowrap' } },
-        iconBtn('edit', 'Edit', () => editUser(u)),
-        u.id !== app.me.id ? iconBtn('trash', 'Delete', async () => {
-          if (!await confirmDialog('Delete user', `Delete “${u.username}”? Their playlists, favorites and history are deleted too. Songs they uploaded stay.`, 'Delete', true)) return;
+      h('td', { class: 'faint', text: fmtDate(u.created) }),
+      h('td', { class: 'actions-cell' },
+        iconBtn('logout', 'Log out everywhere', () => logoutUser(u)),
+        own ? null : iconBtn(u.locked ? 'unlock' : 'lock', u.locked ? 'Unlock' : 'Lock', () => setLocked(u, !u.locked)),
+        own ? null : iconBtn('key', 'Create temporary password', () => tempPassword(u)),
+        iconBtn('edit', 'Edit name and rights', () => editUser(u)),
+        own ? null : iconBtn('trash', 'Delete', async () => {
+          if (!await confirmDialog('Delete user', `Delete “${u.username}” (${u.name})? Their playlists, favorites, suggestions and history are deleted too. Songs they uploaded stay.`, 'Delete', true)) return;
           try { await api(`/users/${u.id}`, { method: 'DELETE' }); toast('User deleted'); reload(); } catch (e) { showError(e); }
-        }) : null))))));
+        }))));
+  }
+  for (const inv of invites) {
+    tbody.append(h('tr', { class: 'dim' },
+      h('td', {}, h('span', { class: 'badge-s invite', text: inv.expired ? 'Invite expired' : 'Invite sent' })),
+      h('td', { text: inv.name }),
+      h('td', {}, rightsBadges(inv)),
+      h('td', { class: 'faint', text: `not used · ${expiryText(inv)}` }),
+      h('td', { class: 'faint', text: fmtDate(inv.created) }),
+      h('td', { class: 'actions-cell' },
+        iconBtn('key', 'Make a new key', () => renewKey(inv)),
+        iconBtn('trash', 'Cancel invite', async () => {
+          if (!await confirmDialog('Cancel invite', `Cancel the invite for ${inv.name}? The key stops working.`, 'Cancel invite', true)) return;
+          try { await api(`/invites/${inv.id}`, { method: 'DELETE' }); reload(); } catch (e) { showError(e); }
+        }))));
+  }
+  el.append(h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+    h('thead', {}, h('tr', {}, ['Username', 'Name', 'Rights', 'Last seen', 'Created', ''].map((t) => h('th', { text: t })))),
+    tbody)));
   return el;
 }
 
 function reload() { window.dispatchEvent(new Event('hashchange')); }
 
-async function editUser(u) {
-  const isNew = !u;
-  const name = h('input', { class: 'input', value: u ? u.username : '', disabled: !isNew, autocomplete: 'off', maxlength: 32 });
-  const pw = h('input', { class: 'input', type: 'password', autocomplete: 'new-password', placeholder: isNew ? 'At least 8 characters' : 'Leave empty to keep' });
-  const admin = h('input', { type: 'checkbox', checked: u ? u.isAdmin : false, disabled: u && u.id === app.me.id });
-  const upload = h('input', { type: 'checkbox', checked: u ? u.canUpload : false });
-  const download = h('input', { type: 'checkbox', checked: u ? u.canDownload : true });
-  await dialog(isNew ? 'New user' : `Edit ${u.username}`, h('div', { class: 'form-grid' },
-    h('label', { class: 'field' }, 'Username', name),
-    h('label', { class: 'field' }, isNew ? 'Password' : 'New password', pw),
-    h('label', { class: 'check' }, upload, 'Can upload music (goes to your review queue)'),
-    h('label', { class: 'check' }, download, 'Can download files'),
-    h('label', { class: 'check' }, admin, 'Admin (manage users, review uploads, scan library)')), [
+async function newAccount() {
+  const name = h('input', { class: 'input', autocomplete: 'off', maxlength: 60, required: true, placeholder: 'e.g. Amra Hodžić' });
+  const expiry = expirySelect('7');
+  const rights = rightsInputs(null);
+  await dialog('New account', h('div', { class: 'form-grid' },
+    h('p', { class: 'muted', style: { margin: 0 }, text: 'Zvuk creates a 40-character key. The person uses it to choose their own username and password. They cannot change the name.' }),
+    h('label', { class: 'field' }, 'Name', name),
+    h('label', { class: 'field' }, 'Key is valid for', expiry),
+    ...rights.labels), [
     { label: 'Cancel', value: null },
     {
-      label: isNew ? 'Create' : 'Save', primary: true, submit: true,
+      label: 'Create key', primary: true, submit: true,
       action: async () => {
-        const body = { isAdmin: admin.checked, canUpload: upload.checked, canDownload: download.checked };
-        if (pw.value) body.password = pw.value;
         try {
-          if (isNew) await api('/users', { method: 'POST', json: { ...body, username: name.value.trim(), password: pw.value } });
-          else await api(`/users/${u.id}`, { method: 'PATCH', json: body });
-          toast(isNew ? 'User created' : 'Saved');
+          const inv = await api('/invites', { method: 'POST', json: { name: name.value.trim(), expiresDays: Number(expiry.value), ...rights.values() } });
+          reload();
+          setTimeout(() => showKey('Invite key', inv.name, inv.key, inv.expires), 0);
+          return true;
+        } catch (e) { showError(e); return false; }
+      },
+    },
+  ], { onOpen: () => name.focus() });
+}
+
+async function renewKey(inv) {
+  const expiry = expirySelect(inv.expiresDays);
+  await dialog(`New key for ${inv.name}`, h('div', { class: 'form-grid' },
+    h('p', { class: 'muted', style: { margin: 0 }, text: 'The old key stops working.' }),
+    h('label', { class: 'field' }, 'Key is valid for', expiry)), [
+    { label: 'Cancel', value: null },
+    {
+      label: 'Create key', primary: true, submit: true,
+      action: async () => {
+        try {
+          const r = await api(`/invites/${inv.id}/key`, { method: 'POST', json: { expiresDays: Number(expiry.value) } });
+          reload();
+          setTimeout(() => showKey('New invite key', r.name, r.key, r.expires), 0);
+          return true;
+        } catch (e) { showError(e); return false; }
+      },
+    },
+  ]);
+}
+
+async function editUser(u) {
+  const name = h('input', { class: 'input', value: u.name, autocomplete: 'off', maxlength: 60, required: true });
+  const rights = rightsInputs(u);
+  await dialog(`Edit ${u.username}`, h('div', { class: 'form-grid' },
+    h('label', { class: 'field' }, 'Name', name), ...rights.labels), [
+    { label: 'Cancel', value: null },
+    {
+      label: 'Save', primary: true, submit: true,
+      action: async () => {
+        try {
+          await api(`/users/${u.id}`, { method: 'PATCH', json: { name: name.value.trim(), ...rights.values() } });
+          toast('Saved');
+          if (u.id === app.me.id) app.me.name = name.value.trim();
           reload();
           return true;
         } catch (e) { showError(e); return false; }
       },
     },
   ]);
+}
+
+// ---------------------------------------------------------------- suggestions
+const SUGG_STATUS = { open: ['New', 'pending'], added: ['Added', 'approved'], declined: ['Declined', 'rejected'] };
+
+export async function suggestions() {
+  const rows = await api('/suggestions');
+  const isAdmin = app.me.isAdmin;
+  const el = h('div', {}, head('Suggestions', isAdmin
+    ? 'Music people would like to have in the library'
+    : 'Suggest music you would like in the library. Only you and the admin see your suggestions.'));
+  if (!rows.length) el.append(empty('No suggestions yet. Use the + button to add one.', 'bulb'));
+  for (const s of rows) {
+    const [label, cls] = SUGG_STATUS[s.status] || [s.status, ''];
+    const setStatus = (status) => async () => {
+      try { await api(`/suggestions/${s.id}`, { method: 'PATCH', json: { status } }); app.refreshBadges?.(); reload(); } catch (e) { showError(e); }
+    };
+    el.append(h('div', { class: 'sugg' },
+      h('div', {},
+        h('div', { class: 't' }, s.artist ? `${s.artist} – ` : '', s.title),
+        h('div', { class: 'meta' },
+          h('span', { class: `badge-s ${cls}`, text: label }),
+          isAdmin ? h('span', { text: `from ${s.user}` }) : null,
+          h('span', { text: fmtDate(s.created) }),
+          s.url ? h('a', { class: 'url', href: s.url, target: '_blank', rel: 'noopener noreferrer nofollow' }, icon('link'), ' Link') : null)),
+      h('div', { class: 'side' },
+        isAdmin && s.status !== 'added' ? h('button', { class: 'btn small', type: 'button', onclick: setStatus('added'), text: 'Mark added' }) : null,
+        isAdmin && s.status !== 'declined' ? h('button', { class: 'btn small', type: 'button', onclick: setStatus('declined'), text: 'Decline' }) : null,
+        isAdmin && s.status !== 'open' ? h('button', { class: 'btn small', type: 'button', onclick: setStatus('open'), text: 'Reopen' }) : null,
+        iconBtn('trash', 'Delete', async () => {
+          if (!await confirmDialog('Delete suggestion', `Delete “${s.title}”?`, 'Delete', true)) return;
+          try { await api(`/suggestions/${s.id}`, { method: 'DELETE' }); app.refreshBadges?.(); reload(); } catch (e) { showError(e); }
+        })),
+      s.comment ? h('div', { class: 'comment', text: s.comment }) : null));
+  }
+  el.append(h('button', { class: 'fab', type: 'button', title: 'Suggest music', 'aria-label': 'Suggest music', onclick: suggestDialog }, icon('add')));
+  return el;
+}
+
+async function suggestDialog() {
+  const artist = h('input', { class: 'input', maxlength: 200, autocomplete: 'off' });
+  const title = h('input', { class: 'input', maxlength: 200, autocomplete: 'off', required: true });
+  const url = h('input', { class: 'input', maxlength: 500, autocomplete: 'off', placeholder: 'https://… (optional)', inputmode: 'url' });
+  const comment = h('textarea', { class: 'input', rows: 3, maxlength: 1000 });
+  await dialog('Suggest music', h('div', { class: 'form-grid' },
+    h('label', { class: 'field' }, 'Title *', title),
+    h('label', { class: 'field' }, 'Artist', artist),
+    h('label', { class: 'field' }, 'Link (YouTube, Spotify, …)', url),
+    h('label', { class: 'field' }, 'Comment', comment)), [
+    { label: 'Cancel', value: null },
+    {
+      label: 'Send', primary: true, submit: true,
+      action: async () => {
+        try {
+          await api('/suggestions', { method: 'POST', json: { title: title.value, artist: artist.value, url: url.value, comment: comment.value } });
+          toast('Thanks! Suggestion sent');
+          reload();
+          return true;
+        } catch (e) { showError(e); return false; }
+      },
+    },
+  ], { onOpen: () => title.focus() });
 }
 
 // ---------------------------------------------------------------- library (admin)
@@ -453,7 +648,7 @@ export async function settings() {
 
   const origin = location.origin;
   el.append(
-    h('div', { class: 'panel' }, h('h3', { style: { marginTop: 0 }, text: `Account: ${app.me.username}` }), pwForm),
+    h('div', { class: 'panel' }, h('h3', { style: { marginTop: 0 }, text: `Account: ${app.me.name} (${app.me.username})` }), pwForm),
     h('div', { class: 'panel' }, h('h3', { style: { marginTop: 0 }, text: 'Streaming quality in this browser' }), quality,
       h('p', { class: 'faint', text: app.me.transcoding
         ? 'Lower quality is converted on the server while you listen, which saves mobile data.'

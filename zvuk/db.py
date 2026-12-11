@@ -18,8 +18,42 @@ CREATE TABLE IF NOT EXISTS users (
     can_upload INTEGER NOT NULL DEFAULT 0,
     can_download INTEGER NOT NULL DEFAULT 1,
     created_at INTEGER NOT NULL,
-    last_seen INTEGER
+    last_seen INTEGER,
+    name TEXT NOT NULL DEFAULT '',
+    locked INTEGER NOT NULL DEFAULT 0,
+    must_change_password INTEGER NOT NULL DEFAULT 0,
+    can_suggest INTEGER NOT NULL DEFAULT 0
 );
+
+-- Accounts that were created by the admin but not claimed yet. Only a hash of the key is stored.
+CREATE TABLE IF NOT EXISTS invites (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    key_hash TEXT NOT NULL UNIQUE,
+    is_admin INTEGER NOT NULL DEFAULT 0,
+    can_upload INTEGER NOT NULL DEFAULT 0,
+    can_download INTEGER NOT NULL DEFAULT 1,
+    can_suggest INTEGER NOT NULL DEFAULT 0,
+    expires_days INTEGER NOT NULL DEFAULT 7,   -- 0 = never
+    expires_at INTEGER,                        -- NULL = never
+    created_at INTEGER NOT NULL,
+    created_by TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS suggestions (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+    username TEXT NOT NULL,
+    artist TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL,
+    url TEXT NOT NULL DEFAULT '',
+    comment TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'open',      -- open | added | declined
+    created_at INTEGER NOT NULL,
+    reviewed_at INTEGER,
+    reviewed_by TEXT
+);
+CREATE INDEX IF NOT EXISTS suggestions_user ON suggestions(user_id, created_at);
 
 CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,
@@ -225,10 +259,27 @@ def transaction(con: sqlite3.Connection | None = None):
         con.execute("COMMIT")
 
 
+# Columns added after the first release: (table, column, definition). Added to older databases on start.
+_ADDED_COLUMNS = [
+    ("users", "name", "TEXT NOT NULL DEFAULT ''"),
+    ("users", "locked", "INTEGER NOT NULL DEFAULT 0"),
+    ("users", "must_change_password", "INTEGER NOT NULL DEFAULT 0"),
+    ("users", "can_suggest", "INTEGER NOT NULL DEFAULT 0"),
+]
+
+
 def init() -> None:
     con = get()
+    # Older databases: add new columns first (the schema's new indexes/tables may rely on them).
+    if con.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'").fetchone():
+        have = {r["name"] for r in con.execute("PRAGMA table_info(users)")}
+        for table, column, definition in _ADDED_COLUMNS:
+            if column not in have:
+                con.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
     con.executescript(SCHEMA)
-    con.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '1')")
+    con.execute("UPDATE users SET name = username WHERE name = ''")
+    con.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '2')")
+    con.execute("UPDATE meta SET value='2' WHERE key='schema_version'")
 
 
 def meta_get(key: str, default: str | None = None) -> str | None:
