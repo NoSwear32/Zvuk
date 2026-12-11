@@ -167,7 +167,7 @@ label.check input { width: 16px; height: 16px; accent-color: var(--accent); }
   transition: all .15s; width: 44px; height: 44px; border-radius: 50%; border: 0; background: var(--accent);
   color: var(--accent-ink); display: grid; place-items: center; cursor: pointer; box-shadow: 0 6px 16px rgba(0,0,0,.4); }
 .card .cover-box { position: relative; }
-.card .cover-box .play-fab { top: auto; bottom: 8px; right: 8px; }
+.card .cover-box .play-fab { position: absolute; top: auto; bottom: 8px; right: 8px; }
 .card:hover .play-fab { opacity: 1; transform: none; }
 .card a.stretch::after { content: ""; position: absolute; inset: 0; }
 .card .meta a, .card .play-fab { position: relative; z-index: 1; }
@@ -575,3 +575,17 @@ svg.i.swap { animation: icon-swap .3s cubic-bezier(.23, 1, .32, 1) both; }
   .brand img { animation: logo-fade .3s ease both; }
   @keyframes logo-fade { from { opacity: 0; filter: blur(4px); } }
 }
+
+/* ---------------------------------------------------------------- albums / artists: shared layout */
+.card .cover-box .cover { width: 92%; margin: 0 auto; }
+.page-head .sort-select { width: auto; min-width: 200px; flex: none; }
+.page-head:has(.sort-select) { flex-wrap: nowrap; align-items: center; }
+.view.hide-scroll { padding-right: 56px; }
+.view.hide-scroll { scrollbar-width: none; }
+.view.hide-scroll::-webkit-scrollbar { display: none; }
+.jump-strip { position: fixed; right: 6px; width: 40px; z-index: 4; display: flex; flex-direction: column; align-items: center;
+  justify-content: space-between; touch-action: none; user-select: none; cursor: pointer; }
+.jump-strip span { font-size: 11px; line-height: 15px; font-weight: 600; color: var(--faint); padding: 0 6px; border-radius: 6px;
+  font-variant-numeric: tabular-nums; transition: color var(--t-color), background-color var(--t-color); }
+.jump-strip span:hover { color: var(--text); }
+.jump-strip span.on { color: var(--accent-ink); background: var(--accent); }

@@ -197,7 +197,7 @@ export function songTable(songs, opts = {}) {
 
 /** Where a song came from: the account that uploaded it, or Zvuk for everything else. */
 export function sourceTag(s) {
-  return h('span', { class: `src${s.zvukAddedBy ? ' user' : ''}`, text: s.zvukAddedBy ? `Added by ${s.zvukAddedBy}` : 'Added from Zvuk' });
+  return h('span', { class: `src${s.zvukAddedBy ? ' user' : ''}`, text: s.zvukAddedBy ? `Requested by ${s.zvukAddedBy}` : 'Zvuk' });
 }
 
 function makeDraggable(row, index, onMove, container) {
@@ -244,7 +244,7 @@ export function albumCard(al) {
 
 export function artistCard(ar) {
   return h('div', { class: 'card' },
-    cover(ar.coverArt, 300, { round: true, fallback: 'artist' }),
+    h('div', { class: 'cover-box' }, cover(ar.coverArt, 300, { round: true, fallback: 'artist' })),
     h('div', { class: 'title ellipsis' }, h('a', { class: 'stretch', href: artistHref(ar.id), text: ar.name })),
     h('div', { class: 'meta', text: ar.albumCount !== undefined ? plural(ar.albumCount, 'album') : '' }));
 }

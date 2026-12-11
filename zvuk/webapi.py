@@ -14,7 +14,7 @@ from .config import VERSION
 from .scanner import scanner
 from .subsonic import client_ip
 from .tags import CONTENT_TYPES
-from .util import iso, now, parse_bool
+from .util import index_letter, iso, now, parse_bool
 
 router = APIRouter(prefix="/api")
 
@@ -661,3 +661,67 @@ def dashboard(user=Depends(current_user)):
             "tracks": con.execute("SELECT COUNT(*) FROM tracks").fetchone()[0],
         }
     return result
+
+
+# ---------------------------------------------------------------- browse pages (Albums, Artists)
+# sort -> (where, order). Every album sort keeps the same rows; the listed ones only filter what makes sense.
+ALBUM_SORTS = {
+    "name": ("1", "al.sort_name"),
+    "artist": ("1", "al.artist_sort, al.year, al.sort_name"),
+    "year": ("1", "al.year = 0, al.year DESC, al.sort_name"),
+    "year_asc": ("1", "al.year = 0, al.year, al.sort_name"),
+    "newest": ("1", "al.created_at DESC, al.sort_name"),
+    "recent": ("a.last_played IS NOT NULL", "a.last_played DESC"),
+    "frequent": ("a.play_count > 0", "a.play_count DESC, al.sort_name"),
+    "starred": ("a.starred_at IS NOT NULL", "a.starred_at DESC"),
+    "highest": ("a.rating > 0", "a.rating DESC, al.sort_name"),
+    "random": ("1", "random()"),
+}
+_HAS_ALBUMS = "ar.album_count > 0"
+ARTIST_SORTS = {
+    "name": (_HAS_ALBUMS, "ar.sort_name"),
+    "name_desc": (_HAS_ALBUMS, "ar.sort_name DESC"),
+    "albums": (_HAS_ALBUMS, "ar.album_count DESC, ar.sort_name"),
+    "songs": (_HAS_ALBUMS, "ar.song_count DESC, ar.sort_name"),
+    "newest": (_HAS_ALBUMS, "(SELECT MAX(created_at) FROM albums WHERE artist_id = ar.id) DESC, ar.sort_name"),
+    "recent": (f"{_HAS_ALBUMS} AND a.last_played IS NOT NULL", "a.last_played DESC"),
+    "frequent": (f"{_HAS_ALBUMS} AND a.play_count > 0", "a.play_count DESC, ar.sort_name"),
+    "starred": (f"{_HAS_ALBUMS} AND a.starred_at IS NOT NULL", "a.starred_at DESC"),
+    "random": (_HAS_ALBUMS, "random()"),
+}
+
+
+def _strip_keys(items: list[dict], key) -> list[list]:
+    """The side strip: each key (a letter or a year) with the index of its first item."""
+    keys, last = [], None
+    for i, item in enumerate(items):
+        k = key(item)
+        if k != last:
+            keys.append([k, i])
+            last = k
+    return keys
+
+
+# shortcut: the whole sorted list goes out in one response (small objects); fine up to ~20k items, page it beyond that
+@router.get("/browse/{kind}")
+def browse(kind: str, sort: str = "name", user=Depends(current_user)):
+    con, uid = db.get(), user["id"]
+    if kind == "albums":
+        if sort not in ALBUM_SORTS:
+            raise HTTPException(400, "Unknown sort")
+        where, order = ALBUM_SORTS[sort]
+        items = [{"id": a["id"], "name": a["name"], "artist": a["artist"], "artistId": a["artistId"],
+                  "year": a["year"], "coverArt": a["coverArt"]}
+                 for a in library.albums(con, uid, where, (), order)]
+        key = {"name": lambda a: index_letter(a["name"]), "artist": lambda a: index_letter(a["artist"]),
+               "year": lambda a: str(a["year"] or "–"), "year_asc": lambda a: str(a["year"] or "–")}.get(sort)
+    elif kind == "artists":
+        if sort not in ARTIST_SORTS:
+            raise HTTPException(400, "Unknown sort")
+        where, order = ARTIST_SORTS[sort]
+        items = [{"id": a["id"], "name": a["name"], "coverArt": a["coverArt"], "albumCount": a["albumCount"]}
+                 for a in library.artists(con, uid, where, (), order)]
+        key = ((lambda a: index_letter(a["name"])) if sort in ("name", "name_desc") else None)
+    else:
+        raise HTTPException(404, "Unknown list")
+    return {"items": items, "keys": _strip_keys(items, key) if key else []}

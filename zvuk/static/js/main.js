@@ -160,6 +160,7 @@ async function route() {
   const m = match(path);
   const view = document.getElementById('view');
   const token = ++renderToken;
+  view.classList.remove('hide-scroll'); // pages with a jump strip hide the scrollbar themselves
   // A new page fades the old one out, then fades in. Reloading the same page (after an edit, a search) does not.
   const fade = lastPath !== null && path !== lastPath && view.firstElementChild !== null;
   lastPath = path;

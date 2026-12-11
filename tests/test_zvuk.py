@@ -86,6 +86,23 @@ class LibraryTests(Base):
         genres = {g["value"]: g["songCount"] for g in self.sub("getGenres")["genres"]["genre"]}
         self.assertEqual(genres, {"Pop": 3, "Folk": 1, "Rock": 2, "Blues": 1})
 
+    def test_browse_lists_share_one_shape_and_strip_keys(self):
+        from zvuk.webapi import ALBUM_SORTS, ARTIST_SORTS
+        self.login()
+        for kind, sorts in (("albums", ALBUM_SORTS), ("artists", ARTIST_SORTS)):
+            for sort in sorts:
+                r = self.client.get(f"/api/browse/{kind}", params={"sort": sort})
+                self.assertEqual(r.status_code, 200, (kind, sort))
+                for key in ("items", "keys"):
+                    self.assertIn(key, r.json())
+        by_name = self.client.get("/api/browse/artists", params={"sort": "name"}).json()
+        self.assertEqual([k[0] for k in by_name["keys"]], sorted({k[0] for k in by_name["keys"]}))
+        self.assertEqual(by_name["keys"][0][1], 0)  # the strip's first key points at the first card
+        years = self.client.get("/api/browse/albums", params={"sort": "year"}).json()
+        self.assertIn("2014", [k[0] for k in years["keys"]])
+        self.assertEqual(self.client.get("/api/browse/albums", params={"sort": "nope"}).status_code, 400)
+        self.assertEqual(self.client.get("/api/browse/genres").status_code, 404)
+
     def test_album_and_song_details(self):
         dino = [a for idx in self.sub("getArtists")["artists"]["index"] for a in idx["artist"]
                 if a["name"] == "Dino Merlin"][0]
