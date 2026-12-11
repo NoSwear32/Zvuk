@@ -580,12 +580,12 @@ svg.i.swap { animation: icon-swap .3s cubic-bezier(.23, 1, .32, 1) both; }
 .card .cover-box .cover { width: 92%; margin: 0 auto; }
 .page-head .sort-select { width: auto; min-width: 200px; flex: none; }
 .page-head:has(.sort-select) { flex-wrap: nowrap; align-items: center; }
-.view.hide-scroll { padding-right: 56px; }
-.view.hide-scroll { scrollbar-width: none; }
-.view.hide-scroll::-webkit-scrollbar { display: none; }
-.jump-strip { position: fixed; right: 6px; width: 40px; z-index: 4; display: flex; flex-direction: column; align-items: center;
-  justify-content: space-between; touch-action: none; user-select: none; cursor: pointer; }
-.jump-strip span { font-size: 11px; line-height: 15px; font-weight: 600; color: var(--faint); padding: 0 6px; border-radius: 6px;
-  font-variant-numeric: tabular-nums; transition: color var(--t-color), background-color var(--t-color); }
-.jump-strip span:hover { color: var(--text); }
-.jump-strip span.on { color: var(--accent-ink); background: var(--accent); }
+/* grid size button: fixed columns so the steps are exactly normal 160px, big +50%, small -50% */
+.grid.size-normal { grid-template-columns: repeat(auto-fill, 160px); }
+.grid.size-big { grid-template-columns: repeat(auto-fill, 240px); }
+.grid.size-small { grid-template-columns: repeat(auto-fill, 80px); gap: 10px; }
+.grid.size-small .card { padding: 6px; }
+.grid.size-small .title { font-size: 12px; margin-top: 6px; }
+.grid.size-small .meta { font-size: 11px; }
+.size-btn svg { transition: transform var(--sp-icon), rotate var(--sp-icon); }
+@media (prefers-reduced-motion: reduce) { .size-btn svg { transition: none; } }

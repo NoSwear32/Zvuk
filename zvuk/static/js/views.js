@@ -139,86 +139,50 @@ const ARTIST_SORTS = [
   ['newest', 'Recently added'], ['recent', 'Recently played'], ['frequent', 'Most played'], ['starred', 'Favorites'],
   ['random', 'Random'],
 ];
+const SIZES = ['normal', 'big', 'small']; // big = 50% larger, small = 50% smaller
+const gridSize = () => (SIZES.includes(localStorage.getItem('zvuk.gridSize')) ? localStorage.getItem('zvuk.gridSize') : 'normal');
 const LEGACY_SORT = { alphabeticalByName: 'name', alphabeticalByArtist: 'artist' }; // old links used ?type=
 
-/** The page for Albums and Artists: title and sort menu on one row, the same grid, and a strip on the right edge. */
+/** The page for Albums and Artists: title, size button and sort menu on one row, then the same grid. */
 async function browsePage(kind, title, sorts, card, emptyText, q) {
   const type = q.get('type');
   const wanted = q.get('sort') || LEGACY_SORT[type] || type;
   const sort = sorts.some(([v]) => v === wanted) ? wanted : 'name';
-  const { items, keys } = await api(`/browse/${kind}?sort=${sort}`);
-  const view = document.getElementById('view');
-
+  const { items } = await api(`/browse/${kind}?sort=${sort}`);
   const sortSel = h('select', { class: 'input sort-select', 'aria-label': 'Sort' },
     sorts.map(([v, label]) => h('option', { value: v, text: label, selected: v === sort })));
   sortSel.addEventListener('change', () => { location.hash = `#/${kind}?sort=${sortSel.value}`; });
-  const el = h('div', {}, h('div', { class: 'page-head' }, h('h1', { text: title }), h('div', { class: 'spacer' }), sortSel));
-  if (!items.length) { el.append(empty(emptyText, kind === 'albums' ? 'album' : 'artist')); view.classList.remove('hide-scroll'); return el; }
+  const sizeBtn = h('button', { class: 'icon-btn size-btn', type: 'button' }, icon('grid'));
+  const paint = (turns) => {
+    const now = gridSize();
+    sizeBtn.title = `Size: ${now} (click for ${SIZES[(SIZES.indexOf(now) + 1) % 3]})`;
+    sizeBtn.setAttribute('aria-label', sizeBtn.title);
+    sizeBtn.firstElementChild.style.rotate = `${turns * 90}deg`;
+  };
+  let turns = 0;
+  sizeBtn.addEventListener('click', () => {
+    localStorage.setItem('zvuk.gridSize', SIZES[(SIZES.indexOf(gridSize()) + 1) % 3]);
+    g.className = `grid size-${gridSize()}`;
+    paint(++turns);
+  });
+  const el = h('div', {}, h('div', { class: 'page-head' }, h('h1', { text: title }), h('div', { class: 'spacer' }), sizeBtn, sortSel));
+  if (!items.length) { el.append(empty(emptyText, kind === 'albums' ? 'album' : 'artist')); return el; }
 
-  // The grid fills in batches as you scroll; jumping from the strip fills it up to the target first.
-  const g = h('div', { class: 'grid' });
+  // The grid fills in batches as you scroll.
+  const g = h('div', { class: `grid size-${gridSize()}` });
   const sentinel = h('div', { class: 'load-more' });
   let shown = 0;
   const fill = (upTo) => {
     const end = Math.min(items.length, Math.max(upTo, shown + PAGE));
     for (; shown < end; shown++) g.append(card(items[shown]));
-    if (shown >= items.length) { io.disconnect(); sentinel.remove(); }
+    if (shown >= items.length) { io.disconnect(); sentinel.remove(); } else { io.unobserve(sentinel); io.observe(sentinel); } // re-check: a small grid may still not fill the screen
   };
   const io = new IntersectionObserver((entries) => { if (entries.some((x) => x.isIntersecting)) fill(0); }, { rootMargin: '600px' });
   el.append(g, sentinel);
   io.observe(sentinel);
   fill(0);
-
-  const strip = keys.length > 1 ? jumpStrip(keys, view, (index) => {
-    fill(index + 1);
-    g.children[index]?.scrollIntoView({ block: 'start' });
-  }, g) : null;
-  view.classList.toggle('hide-scroll', Boolean(strip)); // the strip takes the scrollbar's place
-  if (strip) el.append(strip);
+  paint(0);
   return el;
-}
-
-let stopStrip = null;
-
-/** Letters or years along the right edge: tap or drag to jump; the current one is highlighted. */
-function jumpStrip(allKeys, view, jump, grid) {
-  const box = view.getBoundingClientRect();
-  const room = Math.max(5, Math.floor((box.height - 24) / 17));
-  const step = Math.ceil(allKeys.length / room); // too many years for the height: show every nth
-  const keys = allKeys.filter((_, i) => i % step === 0);
-  const strip = h('div', { class: 'jump-strip', role: 'navigation', 'aria-label': 'Jump to',
-    style: { top: `${box.top + 12}px`, bottom: `${innerHeight - box.bottom + 12}px` } },
-  keys.map(([label, index]) => h('span', { text: label, dataset: { index: String(index) } })));
-  const goTo = (x, y) => {
-    const t = document.elementFromPoint(x, y);
-    if (t && t.parentElement === strip) jump(Number(t.dataset.index));
-  };
-  strip.addEventListener('pointerdown', (e) => { strip.setPointerCapture(e.pointerId); goTo(e.clientX, e.clientY); });
-  strip.addEventListener('pointermove', (e) => { if (strip.hasPointerCapture(e.pointerId)) goTo(e.clientX, e.clientY); });
-  let queued = false;
-  const mark = (tries = 0) => {
-    queued = false;
-    if (!strip.isConnected) { // the page is still fading in; try again in a moment
-      if (tries < 60) requestAnimationFrame(() => mark(tries + 1));
-      return;
-    }
-    const top = view.getBoundingClientRect().top + 8;
-    let lo = 0;
-    let hi = grid.children.length - 1;
-    while (lo < hi) { // last card whose top has passed the top edge of the view
-      const mid = (lo + hi + 1) >> 1;
-      if (grid.children[mid].getBoundingClientRect().top <= top + 4) lo = mid; else hi = mid - 1;
-    }
-    let current = null;
-    for (const s of strip.children) { if (Number(s.dataset.index) <= lo) current = s; s.classList.remove('on'); }
-    (current || strip.firstElementChild)?.classList.add('on');
-  };
-  const onScroll = () => { if (!queued) { queued = true; requestAnimationFrame(() => mark()); } };
-  stopStrip?.(); // one scroll listener at a time
-  view.addEventListener('scroll', onScroll, { passive: true });
-  stopStrip = () => view.removeEventListener('scroll', onScroll);
-  requestAnimationFrame(() => mark());
-  return strip;
 }
 
 export function albums(_p, q) {
