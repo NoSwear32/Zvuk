@@ -1,6 +1,6 @@
 // Reusable pieces: song tables, album/artist cards, star and rating controls, song menus.
 import { sub, list, downloadUrl } from './api.js';
-import { h, icon, iconBtn, cover, fmtTime, toast, showError, showMenu, dialog, plural } from './ui.js';
+import { h, icon, iconBtn, swapIcon, cover, fmtTime, toast, showError, showMenu, dialog, plural } from './ui.js';
 
 // Shared app state (filled in by main.js).
 export const app = { player: null, me: null, playlistsChanged: () => {} };
@@ -42,11 +42,11 @@ export function starButton(item, kind) {
       try {
         await sub(on ? 'star' : 'unstar', { [param]: item.id });
         item.starred = on ? new Date().toISOString() : undefined;
-        btn.replaceChildren(icon(on ? 'heart' : 'heartOutline'));
+        swapIcon(btn, on ? 'heart' : 'heartOutline');
         btn.classList.toggle('starred', on);
         btn.title = on ? 'Remove from favorites' : 'Add to favorites';
         document.querySelectorAll(`[data-star="${CSS.escape(item.id)}"]`).forEach((b) => {
-          if (b !== btn) { b.replaceChildren(icon(on ? 'heart' : 'heartOutline')); b.classList.toggle('starred', on); }
+          if (b !== btn) { swapIcon(b, on ? 'heart' : 'heartOutline'); b.classList.toggle('starred', on); }
         });
       } catch (err) { showError(err); }
     }, `sm${item.starred ? ' starred' : ''}`);

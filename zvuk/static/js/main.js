@@ -1,6 +1,6 @@
 // Entry point: login screen, page layout, router, player bar and the queue/lyrics drawer.
 import { api, sub, list } from './api.js';
-import { h, icon, iconBtn, cover, fmtTime, showError, debounce, paintRange, closeMenu } from './ui.js';
+import { h, icon, iconBtn, swapIcon, cover, fmtTime, showError, debounce, paintRange, closeMenu } from './ui.js';
 import { app, link, albumHref, artistHref, starButton, markPlaying, addToPlaylist, songMenu } from './components.js';
 import { Player } from './player.js';
 import * as V from './views.js';
@@ -116,8 +116,8 @@ const ROUTES = [
   ['years', V.years, 'years'],
   ['year/:y', V.year, 'years'],
   ['songs', V.songs, 'songs'],
-  ['folders', V.folders, 'folders'],
-  ['folders/:id', V.folders, 'folders'],
+  ['folders', V.folders, 'folders', 'admin'],
+  ['folders/:id', V.folders, 'folders', 'admin'],
   ['favorites', V.favorites, 'favorites'],
   ['history', V.history, 'history'],
   ['playlists', V.playlists, 'playlists'],
@@ -158,6 +158,7 @@ async function route() {
   const view = document.getElementById('view');
   const token = ++renderToken;
   document.querySelectorAll('[data-nav]').forEach((a) => a.classList.toggle('active', !!m && a.dataset.nav === m.nav && m.nav !== ''));
+  glides.forEach((update) => update());
   if (!m || (m.need === 'admin' && !app.me.isAdmin) || (m.need === 'upload' && !app.me.canUpload)
     || (m.need === 'suggest' && !app.me.canSuggest)) {
     view.replaceChildren(h('div', { class: 'empty' }, icon('warning'), 'Page not found.'));
@@ -179,6 +180,26 @@ async function route() {
 }
 
 // ---------------------------------------------------------------- top bar and icon rail
+let glides = [];
+
+/** One highlight under the active link that glides to the next active one (CSS does the spring). */
+function glide(container, cls) {
+  const g = h('span', { class: `glide ${cls}` });
+  container.prepend(g);
+  let shown = false;
+  return () => {
+    const a = container.querySelector('a.active');
+    if (!a) { g.style.opacity = '0'; shown = false; return; }
+    g.classList.toggle('admin', a.classList.contains('admin-item'));
+    g.classList.toggle('instant', !shown); // coming from nothing: appear in place instead of sliding in
+    g.style.width = `${a.offsetWidth}px`;
+    g.style.height = `${a.offsetHeight}px`;
+    g.style.transform = `translate(${a.offsetLeft}px, ${a.offsetTop}px)`;
+    g.style.opacity = '1';
+    if (!shown) { g.offsetWidth; g.classList.remove('instant'); } // eslint-disable-line no-unused-expressions
+    shown = true;
+  };
+}
 async function refreshBadges() {
   if (!app.me.isAdmin) return;
   try {
@@ -190,7 +211,7 @@ async function refreshBadges() {
   } catch (e) { /* ignore */ }
 }
 
-const TABS = [['albums', 'Albums'], ['artists', 'Artists'], ['genres', 'Genres'], ['years', 'Years'], ['songs', 'Songs'], ['folders', 'Folders']];
+const TABS = [['songs', 'Songs'], ['artists', 'Artists'], ['albums', 'Albums'], ['years', 'Years'], ['folders', 'Folders', 'admin']];
 
 function railLink(href, iconName, label, nav, { admin = false, badgeId = null } = {}) {
   return h('a', { href, title: label, 'aria-label': label, class: admin ? 'admin-item' : '', dataset: { nav } }, icon(iconName),
@@ -231,7 +252,7 @@ function topbar() {
     : app.me.canSuggest ? h('a', { class: 'cta', href: '#/suggestions' }, icon('bulb'), 'Suggest music') : null;
   return h('header', { class: 'topbar' },
     h('a', { class: 'brand', href: '#/', title: 'Zvuk – home', 'aria-label': 'Zvuk, home' }, h('img', { src: '/static/img/logo.png', alt: 'Zvuk' })),
-    h('nav', { class: 'navtabs', 'aria-label': 'Library' }, TABS.map(([nav, label]) => h('a', { href: `#/${nav}`, dataset: { nav }, text: label }))),
+    h('nav', { class: 'navtabs', 'aria-label': 'Library' }, TABS.filter(([, , need]) => need !== 'admin' || app.me.isAdmin).map(([nav, label]) => h('a', { href: `#/${nav}`, dataset: { nav }, text: label }))),
     h('div', { class: 'spacer' }),
     h('div', { class: 'search' }, icon('search'), input),
     cta,
@@ -273,7 +294,7 @@ function playerBar(p) {
   };
   const paintState = () => {
     const playing = p.playing;
-    playBtn.replaceChildren(icon(playing ? 'pause' : 'play'));
+    swapIcon(playBtn, playing ? 'pause' : 'play');
     playBtn.setAttribute('aria-label', playing ? 'Pause' : 'Play');
     document.body.classList.toggle('is-playing', playing); // the discs rotate while this is set
   };
@@ -289,13 +310,13 @@ function playerBar(p) {
   const paintModes = () => {
     shuffleBtn.classList.toggle('on', p.shuffle);
     repeatBtn.classList.toggle('on', p.repeat !== 'off');
-    repeatBtn.replaceChildren(icon(p.repeat === 'one' ? 'repeatOne' : 'repeat'));
+    swapIcon(repeatBtn, p.repeat === 'one' ? 'repeatOne' : 'repeat');
     repeatBtn.title = { off: 'Repeat: off', all: 'Repeat: all', one: 'Repeat: one song' }[p.repeat];
   };
   const paintVolume = () => {
     vol.value = p.audio.muted ? 0 : Math.round(p.audio.volume * 100);
     paintRange(vol);
-    muteBtn.replaceChildren(icon(p.audio.muted || p.audio.volume === 0 ? 'mute' : 'volume'));
+    swapIcon(muteBtn, p.audio.muted || p.audio.volume === 0 ? 'mute' : 'volume');
   };
   p.addEventListener('track', () => { paintTrack(); markPlaying(); renderDrawer(); });
   p.addEventListener('state', paintState);
@@ -407,12 +428,14 @@ function start(me) {
     playerBar(app.player)),
   h('aside', { class: 'drawer', id: 'drawer', 'aria-label': 'Queue' }));
   refreshBadges();
+  glides = [glide(document.querySelector('.rail-pill'), 'rail-glide'), glide(document.querySelector('.navtabs'), 'tab-glide')];
   if (me.isAdmin && !app.badgeTimer) app.badgeTimer = setInterval(refreshBadges, 60000);
   route();
   if (!app.player.queue.length) app.player.restore();
 }
 
 window.addEventListener('hashchange', () => { if (app.me) route(); });
+window.addEventListener('resize', () => glides.forEach((update) => update()));
 window.addEventListener('zvuk:logout', () => {
   if (!app.me) return;
   app.me = null;

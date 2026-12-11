@@ -84,10 +84,17 @@ export function icon(name, cls = '') {
   svg.setAttribute('viewBox', '0 0 24 24');
   svg.setAttribute('class', `i ${cls}`.trim());
   svg.setAttribute('aria-hidden', 'true');
+  svg.dataset.icon = name; // lets the CSS give each icon its own hover motion
   const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
   p.setAttribute('d', PATHS[name] || PATHS.note);
   svg.append(p);
   return svg;
+}
+
+/** Replace a button's icon; when it really changes, the new one fades in out of a light blur. */
+export function swapIcon(btn, name) {
+  if (btn.firstElementChild && btn.firstElementChild.dataset.icon === name) return;
+  btn.replaceChildren(icon(name, 'swap'));
 }
 
 export function iconBtn(name, title, onClick, cls = '') {
