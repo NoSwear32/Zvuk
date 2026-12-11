@@ -594,3 +594,74 @@ svg.i.swap { animation: icon-swap .3s cubic-bezier(.23, 1, .32, 1) both; }
 .grid.size-small .meta { font-size: 11px; }
 .size-btn svg { transition: transform var(--sp-icon), rotate var(--sp-icon); }
 @media (prefers-reduced-motion: reduce) { .size-btn svg { transition: none; } }
+
+/* ---------------------------------------------------------------- player bar, v2: floating pill with swooshes and a glowing disc */
+:root { --player: 98px; --lav: #C9C6EE; --lav-2: #B3AEE0; --tile: #1B1C28; }
+.player { margin: 2px 14px 12px; padding: 0 22px; position: relative; isolation: isolate; border: 1px solid rgba(255, 255, 255, .07); border-radius: 30px;
+  background: linear-gradient(180deg, #1B1C28, #11121A);
+  grid-template-columns: minmax(260px, 1.1fr) minmax(340px, 1.6fr) minmax(240px, 1fr);
+  box-shadow: 0 10px 26px -6px rgba(64, 224, 208, .28), 0 12px 30px -8px rgba(192, 38, 209, .30), inset 0 1px 0 rgba(255, 255, 255, .06); }
+.player::before { content: ""; position: absolute; inset: 0; border-radius: inherit; z-index: -1; pointer-events: none;
+  background: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 480 90'><path fill='%2340E0D0' d='M0 18 L0 78 C34 36 110 8 300 0 L120 0 C66 2 24 8 0 18Z'/><path fill='%23C026D1' d='M44 36 C110 12 220 4 420 0 L250 0 C160 5 90 16 44 36Z'/></svg>") left top / 28% 100% no-repeat, url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 480 90'><g transform='rotate(180 240 45)'><path fill='%2340E0D0' d='M0 18 L0 78 C34 36 110 8 300 0 L120 0 C66 2 24 8 0 18Z'/><path fill='%23C026D1' d='M44 36 C110 12 220 4 420 0 L250 0 C160 5 90 16 44 36Z'/></g></svg>") right bottom / 28% 100% no-repeat; }
+
+/* the disc sits in a dark tile; a glow behind it drifts between teal and purple while music plays */
+.np-tile { position: relative; flex: none; width: 66px; height: 66px; display: grid; place-items: center; border-radius: 18px; background: var(--tile);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, .06), 0 5px 12px rgba(0, 0, 0, .55); }
+.np-tile::before, .np-tile::after { content: ""; position: absolute; inset: -20px; border-radius: 50%; filter: blur(12px); opacity: .6; pointer-events: none; }
+.np-tile::before { background: radial-gradient(circle, rgb(64, 224, 208) 52%, transparent 100%); }
+.np-tile::after { background: radial-gradient(circle, rgb(192, 38, 209) 52%, transparent 100%); }
+body.is-playing .np-tile::before { animation: glow-teal 4.5s ease-in-out infinite alternate; }
+body.is-playing .np-tile::after { animation: glow-purple 4.5s ease-in-out infinite alternate; }
+@keyframes glow-teal { from { opacity: 1; transform: scale(1.08); } to { opacity: 0; transform: scale(.9); } }
+@keyframes glow-purple { from { opacity: 0; transform: scale(.9); } to { opacity: 1; transform: scale(1.08); } }
+.np-tile .cover { position: relative; z-index: 1; width: 58px; flex: none; }
+.np { gap: 14px; }
+.np .t { font-size: 15px; font-weight: 700; }
+.np .a, .np .a a { color: var(--lav-2); }
+
+.player .icon-btn { color: var(--lav); border-radius: 14px; transition: color var(--t-color), background-color var(--t-color), box-shadow var(--t-color), opacity var(--t-color), filter var(--t-color); }
+.player .icon-btn:is(:hover, :focus-visible):not(:disabled) { background: var(--tile); box-shadow: 0 4px 10px rgba(0, 0, 0, .5), inset 0 0 0 1px rgba(255, 255, 255, .06); }
+.controls .btns { gap: 14px; }
+.controls .icon-btn { width: 44px; height: 44px; }
+.controls .icon-btn svg.i { width: 26px; height: 26px; }
+.controls .icon-btn[aria-label="Shuffle"], .controls .icon-btn[aria-label="Repeat"] { color: var(--accent); opacity: .55; }
+.controls .icon-btn.on { opacity: 1; filter: drop-shadow(0 0 6px rgba(64, 224, 208, .75)); }
+.controls .icon-btn[aria-label="Previous"], .controls .icon-btn[aria-label="Next"] { color: var(--purple-2); }
+.controls .icon-btn[aria-label="Previous"]:hover, .controls .icon-btn[aria-label="Next"]:hover { color: var(--purple-3); }
+.controls .icon-btn.big { width: 58px; height: 58px; border-radius: 50%; background: var(--accent); color: #0C0D12; opacity: 1;
+  box-shadow: 0 0 0 3px #0C0D12, 0 0 22px rgba(64, 224, 208, .55); }
+.controls .icon-btn.big:is(:hover, :focus-visible):not(:disabled) { background: var(--accent-2); transform: none; box-shadow: 0 0 0 3px #0C0D12, 0 0 30px rgba(64, 224, 208, .8); }
+.controls .icon-btn.big svg.i { width: 30px; height: 30px; }
+body.is-playing .controls .icon-btn.big { animation: play-breathe 2.6s ease-in-out infinite; }
+@keyframes play-breathe { 50% { box-shadow: 0 0 0 3px #0C0D12, 0 0 34px rgba(192, 38, 209, .65); } }
+.np .icon-btn[data-star] { color: var(--purple-2); }
+.np .icon-btn.starred { color: var(--purple-3); filter: drop-shadow(0 0 6px rgba(192, 38, 209, .8)); }
+.np .icon-btn[aria-label="More"] { color: var(--lav-2); }
+
+.progress { gap: 14px; max-width: 700px; color: var(--lav); font-size: 14px; }
+.progress span { width: 46px; }
+.player input[type=range] { height: 22px; }
+.player input[type=range]::-webkit-slider-runnable-track { height: 6px; border-radius: 6px; background: linear-gradient(to right, var(--accent) var(--pct), #8B87A8 var(--pct)); }
+.player input[type=range]:hover::-webkit-slider-runnable-track { background: linear-gradient(to right, var(--accent) var(--pct), #8B87A8 var(--pct)); }
+.player input[type=range]::-moz-range-track { height: 6px; border-radius: 6px; background: #8B87A8; }
+.player input[type=range]::-moz-range-progress { height: 6px; border-radius: 6px; background: var(--accent); }
+.player input[type=range]:hover::-moz-range-progress { background: var(--accent); }
+.player input[type=range]::-webkit-slider-thumb { width: 16px; height: 16px; margin-top: -5px; background: var(--accent); opacity: 1;
+  box-shadow: 0 0 10px rgba(64, 224, 208, .8); transition: transform var(--sp-press); }
+.player input[type=range]::-moz-range-thumb { width: 16px; height: 16px; background: var(--accent); opacity: 1; box-shadow: 0 0 10px rgba(64, 224, 208, .8); }
+.player input[type=range]:active::-webkit-slider-thumb { transform: scale(1.25); }
+.extras { gap: 8px; }
+.extras input[type=range] { width: 130px; }
+
+@media (max-width: 900px) {
+  :root { --player: 176px; }
+  .player { margin: 2px 8px 10px; padding: 10px 14px; border-radius: 26px; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto; gap: 6px 10px; }
+  .controls .icon-btn { width: 40px; height: 40px; }
+  .controls .icon-btn.big { width: 52px; height: 52px; }
+  .np-tile { width: 56px; height: 56px; border-radius: 15px; }
+  .np-tile .cover { width: 48px; }
+  .controls .btns { gap: 8px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  body.is-playing .np-tile::before, body.is-playing .np-tile::after, body.is-playing .controls .icon-btn.big { animation: none; }
+}

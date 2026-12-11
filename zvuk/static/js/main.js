@@ -304,7 +304,7 @@ function playerBar(p) {
       document.title = 'Zvuk';
       return;
     }
-    np.replaceChildren(cover(s.coverArt, 120),
+    np.replaceChildren(h('div', { class: 'np-tile' }, cover(s.coverArt, 120)), // the glow behind the disc is drawn by .np-tile
       h('div', { class: 'txt' },
         h('div', { class: 't ellipsis' }, s.albumId ? link(albumHref(s.albumId), s.title) : s.title),
         h('div', { class: 'a ellipsis' }, s.artistId ? link(artistHref(s.artistId), s.artist) : s.artist)),
