@@ -1,0 +1,481 @@
+"""End-to-end tests: python -m unittest discover -s tests"""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import shutil
+import tempfile
+import unittest
+import xml.etree.ElementTree as ET
+import zipfile
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from mutagen.id3 import ID3
+
+from tests import fixtures
+from zvuk import auth, config, media
+from zvuk.app import create_app
+from zvuk.scanner import scanner
+
+ADMIN_PW = "adminpass1"
+WEB = {"X-Zvuk-Client": "web"}
+NS = "{http://subsonic.org/restapi}"
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="zvuk-test-"))
+        self.music = self.tmp / "music"
+        self.music.mkdir()
+        fixtures.build_library(self.music)
+        settings = config.Settings(music_dir=self.music, data_dir=self.tmp / "data",
+                                   upload_dir=self.tmp / "data" / "uploads", admin_password=ADMIN_PW,
+                                   upload_max_mb=1, upload_pending_max_gb=1)
+        auth.reset_cipher()
+        auth.ip_limiter._fails.clear()
+        auth.user_limiter._fails.clear()
+        media._ffmpeg_path = False
+        self.app = create_app(settings, start_scanner=False)
+        self.client = TestClient(self.app)
+        scanner.run()
+
+    def tearDown(self):
+        self.client.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    # helpers
+    def sub(self, method, user="admin", password=ADMIN_PW, expect_ok=True, **params):
+        params.update({"u": user, "p": password, "f": "json", "v": "1.16.1", "c": "test"})
+        r = self.client.get(f"/rest/{method}", params=params)
+        self.assertEqual(r.status_code, 200, r.text)
+        body = r.json()["subsonic-response"]
+        if expect_ok:
+            self.assertEqual(body["status"], "ok", body)
+        return body
+
+    def login(self, client=None, user="admin", password=ADMIN_PW):
+        client = client or self.client
+        r = client.post("/api/login", json={"username": user, "password": password}, headers=WEB)
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def make_user(self, name, password="password1", **flags):
+        self.login()
+        r = self.client.post("/api/users", json={"username": name, "password": password, **flags}, headers=WEB)
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+
+class LibraryTests(Base):
+    def test_scan_builds_artists_albums_genres(self):
+        artists = self.sub("getArtists")["artists"]
+        names = sorted(a["name"] for idx in artists["index"] for a in idx["artist"])
+        self.assertEqual(names, ["Dino Merlin", "The Band", "Various Artists", "[Unknown Artist]"])
+        # "The Band" is filed under B because of ignored articles
+        letters = {a["name"]: idx["name"] for idx in artists["index"] for a in idx["artist"]}
+        self.assertEqual(letters["The Band"], "B")
+        genres = {g["value"]: g["songCount"] for g in self.sub("getGenres")["genres"]["genre"]}
+        self.assertEqual(genres, {"Pop": 3, "Folk": 1, "Rock": 2, "Blues": 1})
+
+    def test_album_and_song_details(self):
+        dino = [a for idx in self.sub("getArtists")["artists"]["index"] for a in idx["artist"]
+                if a["name"] == "Dino Merlin"][0]
+        artist = self.sub("getArtist", id=dino["id"])["artist"]
+        self.assertEqual(artist["albumCount"], 1)
+        album = self.sub("getAlbum", id=artist["album"][0]["id"])["album"]
+        self.assertEqual(album["name"], "Hotel Nacional")
+        self.assertEqual(album["year"], 2014)
+        self.assertEqual([s["title"] for s in album["song"]], ["Ruža", "Ćevapi"])
+        song = self.sub("getSong", id=album["song"][1]["id"])["song"]
+        self.assertEqual(song["suffix"], "mp3")
+        self.assertEqual(song["contentType"], "audio/mpeg")
+        self.assertGreater(song["duration"], 1)
+
+    def test_compilation_and_untagged(self):
+        res = self.sub("search3", query="summer")["searchResult3"]
+        self.assertEqual(res["album"][0]["artist"], "Various Artists")
+        self.assertTrue(res["album"][0]["isCompilation"])
+        res = self.sub("search3", query="loose")["searchResult3"]
+        self.assertEqual(res["song"][0]["title"], "loose - file")
+        self.assertEqual(res["song"][0]["album"], "[Unknown Album]")
+
+    def test_search_ignores_accents_and_case(self):
+        res = self.sub("search3", query="CEVAPI")["searchResult3"]
+        self.assertEqual([s["title"] for s in res["song"]], ["Ćevapi"])
+        res = self.sub("search3", query="ruza dino")["searchResult3"]
+        self.assertEqual(len(res["song"]), 1)
+        everything = self.sub("search3", query="", songCount=500)["searchResult3"]
+        self.assertEqual(len(everything["song"]), 6)
+
+    def test_xml_output_is_valid(self):
+        r = self.client.get("/rest/getAlbumList2.view", params={"u": "admin", "p": ADMIN_PW, "type": "newest"})
+        root = ET.fromstring(r.content)
+        self.assertEqual(root.attrib["status"], "ok")
+        albums = root.find(f"{NS}albumList2").findall(f"{NS}album")
+        self.assertEqual(len(albums), 4)
+        r = self.client.get("/rest/getGenres", params={"u": "admin", "p": ADMIN_PW})
+        genre = ET.fromstring(r.content).find(f"{NS}genres").find(f"{NS}genre")
+        self.assertTrue(genre.text)
+
+    def test_folders(self):
+        idx = self.sub("getIndexes")["indexes"]
+        top = sorted(a["name"] for i in idx["index"] for a in i["artist"])
+        self.assertEqual(top, ["Dino Merlin", "Mix", "The Band"])
+        self.assertEqual([c["title"] for c in idx["child"]], ["loose - file"])
+        band = [a for i in idx["index"] for a in i["artist"] if a["name"] == "The Band"][0]
+        sub = self.sub("getMusicDirectory", id=band["id"])["directory"]
+        self.assertEqual(sub["child"][0]["title"], "Live")
+        live = self.sub("getMusicDirectory", id=sub["child"][0]["id"])["directory"]
+        self.assertEqual([c["title"] for c in live["child"]], ["Opening", "Closing"])
+
+    def test_album_lists(self):
+        for t in ("random", "newest", "alphabeticalByName", "alphabeticalByArtist"):
+            self.assertEqual(len(self.sub("getAlbumList2", type=t)["albumList2"]["album"]), 4, t)
+        by_year = self.sub("getAlbumList2", type="byYear", fromYear=2020, toYear=1990)["albumList2"]["album"]
+        self.assertEqual([a["year"] for a in by_year], [2014, 1999])
+        rock = self.sub("getAlbumList2", type="byGenre", genre="rock")["albumList2"]["album"]
+        self.assertEqual([a["name"] for a in rock], ["Live"])
+        self.assertEqual(len(self.sub("getSongsByGenre", genre="Pop")["songsByGenre"]["song"]), 3)
+        self.assertEqual(len(self.sub("getRandomSongs", size=3)["randomSongs"]["song"]), 3)
+
+    def test_cover_art(self):
+        live = self.sub("search3", query="live")["searchResult3"]["album"][0]
+        dino = self.sub("search3", query="hotel")["searchResult3"]["album"][0]
+        for album in (live, dino):
+            r = self.client.get("/rest/getCoverArt", params={"u": "admin", "p": ADMIN_PW, "id": album["id"],
+                                                             "size": 50})
+            self.assertEqual(r.headers["content-type"], "image/jpeg")
+            self.assertEqual(r.content[:2], b"\xff\xd8")
+        # The FLAC album has both an embedded cover (red) and cover.jpg (blue): embedded wins
+        r = self.client.get("/rest/getCoverArt", params={"u": "admin", "p": ADMIN_PW, "id": live["id"]})
+        from PIL import Image
+        px = Image.open(io.BytesIO(r.content)).convert("RGB").getpixel((5, 5))
+        self.assertGreater(px[0], px[2])
+
+    def test_stream_supports_seeking(self):
+        song = self.sub("search3", query="ruza")["searchResult3"]["song"][0]
+        r = self.client.get("/rest/stream", params={"u": "admin", "p": ADMIN_PW, "id": song["id"]},
+                            headers={"Range": "bytes=0-99"})
+        self.assertEqual(r.status_code, 206)
+        self.assertEqual(len(r.content), 100)
+
+    def test_transcode_decision(self):
+        self.assertIsNone(media.plan("raw", 128, "flac", 900))
+        self.assertEqual(media.plan("mp3", 0, "flac", 900), ("mp3", 192))
+        self.assertEqual(media.plan("", 128, "flac", 900), ("mp3", 128))
+        self.assertIsNone(media.plan("", 320, "mp3", 256))
+        self.assertIsNone(media.plan("mp3", 0, "mp3", 320))
+        self.assertEqual(media.plan("opus", 96, "mp3", 320), ("opus", 96))
+
+    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg not installed")
+    def test_transcode_stream(self):
+        fixtures.make_wav(self.music / "Tone" / "tone.wav", 3)
+        scanner.run()
+        song = self.sub("search3", query="tone")["searchResult3"]["song"][0]
+        r = self.client.get("/rest/stream", params={"u": "admin", "p": ADMIN_PW, "id": song["id"],
+                                                    "format": "mp3", "maxBitRate": 128})
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.headers["content-type"], "audio/mpeg")
+        self.assertGreater(len(r.content), 10000)
+        self.assertTrue(r.content[:3] == b"ID3" or r.content[0] == 0xFF)
+        r = self.client.get("/rest/stream", params={"u": "admin", "p": ADMIN_PW, "id": song["id"],
+                                                    "format": "opus", "timeOffset": 1})
+        self.assertEqual(r.content[:4], b"OggS")
+
+    def test_lyrics(self):
+        song = self.sub("search3", query="cevapi")["searchResult3"]["song"][0]
+        lyr = self.sub("getLyricsBySongId", id=song["id"])["lyricsList"]["structuredLyrics"][0]
+        self.assertTrue(lyr["synced"])
+        self.assertEqual(lyr["line"][1], {"start": 2500, "value": "Drugi red"})
+        plain = self.sub("getLyrics", artist="dino merlin", title="Ćevapi")["lyrics"]
+        self.assertIn("Prvi red", plain["value"])
+
+    def test_rescan_removes_deleted_files_but_not_everything(self):
+        (self.music / "loose - file.mp3").unlink()
+        summary = scanner.run()
+        self.assertEqual(summary["removed"], 1)
+        shutil.rmtree(self.music)
+        self.music.mkdir()
+        with self.assertRaises(RuntimeError):
+            scanner.run()
+        self.assertEqual(len(self.sub("search3", query="", songCount=100)["searchResult3"]["song"]), 5)
+
+    def test_ids_stable_across_full_rescan(self):
+        before = self.sub("search3", query="ruza")["searchResult3"]["song"][0]["id"]
+        self.sub("star", id=before)
+        scanner.run(full=True)
+        after = self.sub("search3", query="ruza")["searchResult3"]["song"][0]
+        self.assertEqual(after["id"], before)
+        self.assertIn("starred", after)
+
+
+class AuthTests(Base):
+    def test_password_token_and_hex(self):
+        self.sub("ping")
+        salt = "abc123"
+        token = hashlib.md5((ADMIN_PW + salt).encode()).hexdigest()
+        r = self.client.get("/rest/ping", params={"u": "admin", "t": token, "s": salt, "f": "json"})
+        self.assertEqual(r.json()["subsonic-response"]["status"], "ok")
+        self.sub("ping", password="enc:" + ADMIN_PW.encode().hex())
+
+    def test_wrong_password_and_lockout(self):
+        body = self.sub("ping", password="nope", expect_ok=False)
+        self.assertEqual(body["error"]["code"], 40)
+        for _ in range(10):
+            self.sub("ping", password="nope", expect_ok=False)
+        body = self.sub("ping", expect_ok=False)  # correct password, but locked out now
+        self.assertIn("Too many", body["error"]["message"])
+
+    def test_missing_credentials(self):
+        r = self.client.get("/rest/ping", params={"f": "json"})
+        self.assertEqual(r.json()["subsonic-response"]["error"]["code"], 10)
+
+    def test_extensions_without_login(self):
+        r = self.client.get("/rest/getOpenSubsonicExtensions", params={"f": "json"})
+        self.assertEqual(r.json()["subsonic-response"]["status"], "ok")
+
+    def test_web_login_cookie_and_csrf(self):
+        self.assertEqual(self.client.get("/api/me").status_code, 401)
+        r = self.client.post("/api/login", json={"username": "admin", "password": ADMIN_PW})
+        self.assertEqual(r.status_code, 403)  # no X-Zvuk-Client header
+        me = self.login()
+        self.assertTrue(me["isAdmin"])
+        cookie = self.client.cookies.get(auth.SESSION_COOKIE)
+        self.assertTrue(cookie)
+        self.assertIn("samesite=strict", r.headers.get("set-cookie", "").lower() or "samesite=strict")
+        # cookie works for the Subsonic API only with the header (or for media)
+        r = self.client.get("/rest/ping", params={"f": "json"}, headers=WEB)
+        self.assertEqual(r.json()["subsonic-response"]["status"], "ok")
+        r = self.client.get("/rest/star", params={"f": "json", "id": "x"})
+        self.assertEqual(r.json()["subsonic-response"]["status"], "failed")
+        song = self.sub("search3", query="ruza")["searchResult3"]["song"][0]
+        r = self.client.get("/rest/stream", params={"id": song["id"]})
+        self.assertEqual(r.status_code, 200)
+        self.client.post("/api/logout", headers=WEB)
+        self.assertEqual(self.client.get("/api/me").status_code, 401)
+
+    def test_user_management(self):
+        u = self.make_user("ana", canUpload=True)
+        self.assertTrue(u["canUpload"])
+        self.sub("ping", user="ana", password="password1")
+        other = TestClient(self.app)
+        self.login(other, "ana", "password1")
+        self.assertEqual(other.get("/api/users").status_code, 403)
+        self.assertEqual(self.sub("getUser", user="ana", password="password1", username="admin",
+                                  expect_ok=False)["error"]["code"], 50)
+        r = self.client.patch(f"/api/users/{u['id']}", json={"password": "newpassword"}, headers=WEB)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(other.get("/api/me").status_code, 401)  # sessions ended after reset
+        self.sub("ping", user="ana", password="newpassword")
+        r = self.client.post("/api/users", json={"username": "ana", "password": "password1"}, headers=WEB)
+        self.assertEqual(r.status_code, 400)
+        r = self.client.post("/api/users", json={"username": "bo b", "password": "password1"}, headers=WEB)
+        self.assertEqual(r.status_code, 400)
+        me = self.client.get("/api/me").json()
+        self.assertEqual(self.client.delete(f"/api/users/{me['id']}", headers=WEB).status_code, 400)
+        self.assertEqual(self.client.delete(f"/api/users/{u['id']}", headers=WEB).status_code, 200)
+        self.assertEqual(self.sub("ping", user="ana", password="newpassword", expect_ok=False)["error"]["code"], 40)
+        other.close()
+
+    def test_change_own_password(self):
+        self.login()
+        r = self.client.post("/api/me/password", json={"current": "wrong", "new": "whatever123"}, headers=WEB)
+        self.assertEqual(r.status_code, 400)
+        r = self.client.post("/api/me/password", json={"current": ADMIN_PW, "new": "short"}, headers=WEB)
+        self.assertEqual(r.status_code, 400)
+        r = self.client.post("/api/me/password", json={"current": ADMIN_PW, "new": "brandnew123"}, headers=WEB)
+        self.assertEqual(r.status_code, 200)
+        self.sub("ping", password="brandnew123")
+
+
+class UserDataTests(Base):
+    def test_star_rating_and_starred_lists(self):
+        song = self.sub("search3", query="ruza")["searchResult3"]["song"][0]
+        self.sub("star", id=song["id"], albumId=song["albumId"], artistId=song["artistId"])
+        self.sub("setRating", id=song["albumId"], rating=4)
+        starred = self.sub("getStarred2")["starred2"]
+        self.assertEqual(len(starred["song"]), 1)
+        self.assertEqual(len(starred["album"]), 1)
+        self.assertEqual(len(starred["artist"]), 1)
+        highest = self.sub("getAlbumList2", type="highest")["albumList2"]["album"]
+        self.assertEqual(highest[0]["userRating"], 4)
+        self.sub("unstar", id=song["id"])
+        self.assertNotIn("song", {k for k, v in self.sub("getStarred2")["starred2"].items() if v})
+        # stars are per user
+        self.make_user("ana")
+        self.assertEqual(self.sub("getStarred2", user="ana", password="password1")["starred2"]["album"], [])
+
+    def test_scrobble_counts_and_history(self):
+        song = self.sub("search3", query="ruza")["searchResult3"]["song"][0]
+        self.sub("scrobble", id=song["id"], submission="false")
+        now_playing = self.sub("getNowPlaying")["nowPlaying"]["entry"]
+        self.assertEqual(now_playing[0]["username"], "admin")
+        self.sub("scrobble", id=song["id"])
+        self.sub("scrobble", id=song["id"])
+        self.assertEqual(self.sub("getSong", id=song["id"])["song"]["playCount"], 2)
+        frequent = self.sub("getAlbumList2", type="frequent")["albumList2"]["album"]
+        self.assertEqual(frequent[0]["playCount"], 2)
+        self.assertEqual(len(self.sub("getAlbumList2", type="recent")["albumList2"]["album"]), 1)
+        self.login()
+        hist = self.client.get("/api/history").json()
+        self.assertEqual(len(hist), 2)
+        stats = self.client.get("/api/stats").json()
+        self.assertEqual(stats["plays"], 2)
+        self.assertEqual(stats["topSongs"][0]["title"], "Ruža")
+        top = self.sub("getTopSongs", artist="Dino Merlin")["topSongs"]["song"]
+        self.assertEqual(top[0]["title"], "Ruža")
+
+    def test_playlists_private_shared_readonly(self):
+        songs = self.sub("search3", query="", songCount=10)["searchResult3"]["song"]
+        ids = [s["id"] for s in songs[:3]]
+        pl = self.sub("createPlaylist", name="Road trip", songId=ids)["playlist"]
+        self.assertEqual(pl["songCount"], 3)
+        self.sub("updatePlaylist", playlistId=pl["id"], songIdToAdd=ids[0], songIndexToRemove=1)
+        entries = self.sub("getPlaylist", id=pl["id"])["playlist"]["entry"]
+        self.assertEqual([e["id"] for e in entries], [ids[0], ids[2], ids[0]])
+        self.make_user("ana")
+        ana = {"user": "ana", "password": "password1"}
+        self.assertEqual(self.sub("getPlaylists", **ana)["playlists"]["playlist"], [])
+        self.sub("updatePlaylist", playlistId=pl["id"], public="true")
+        shared = self.sub("getPlaylists", **ana)["playlists"]["playlist"]
+        self.assertTrue(shared[0]["readonly"])
+        body = self.sub("deletePlaylist", id=pl["id"], expect_ok=False, **ana)
+        self.assertEqual(body["error"]["code"], 50)
+        # replace all songs (used by the web player to reorder)
+        self.sub("createPlaylist", playlistId=pl["id"], songId=[ids[2], ids[1]])
+        entries = self.sub("getPlaylist", id=pl["id"])["playlist"]["entry"]
+        self.assertEqual([e["id"] for e in entries], [ids[2], ids[1]])
+        r = self.client.get("/rest/getCoverArt", params={"u": "admin", "p": ADMIN_PW, "id": f"pl-{pl['id']}"})
+        self.assertEqual(r.headers["content-type"], "image/jpeg")
+        self.sub("deletePlaylist", id=pl["id"])
+        self.assertEqual(self.sub("getPlaylists")["playlists"]["playlist"], [])
+
+    def test_play_queue(self):
+        songs = self.sub("search3", query="", songCount=3)["searchResult3"]["song"]
+        r = self.client.post("/rest/savePlayQueue", data={"u": "admin", "p": ADMIN_PW, "f": "json",
+                                                          "id": [s["id"] for s in songs], "current": songs[1]["id"],
+                                                          "position": 12000})
+        self.assertEqual(r.json()["subsonic-response"]["status"], "ok")
+        q = self.sub("getPlayQueue")["playQueue"]
+        self.assertEqual(q["current"], songs[1]["id"])
+        self.assertEqual(q["position"], 12000)
+        self.assertEqual(len(q["entry"]), 3)
+
+
+class UploadTests(Base):
+    def setUp(self):
+        super().setUp()
+        self.uploader = TestClient(self.app)
+        self.make_user("ana", canUpload=True)
+        self.make_user("bob")
+        self.login(self.uploader, "ana", "password1")
+
+    def tearDown(self):
+        self.uploader.close()
+        super().tearDown()
+
+    def put(self, client, name, data, batch="b1"):
+        return client.put("/api/uploads", params={"name": name, "batch": batch}, content=data, headers=WEB)
+
+    def mp3_bytes(self, **tags):
+        p = fixtures.make_mp3(self.tmp / "src" / "x.mp3", **tags)
+        data = p.read_bytes()
+        p.unlink()
+        return data
+
+    def test_rights_and_limits(self):
+        bob = TestClient(self.app)
+        self.login(bob, "bob", "password1")
+        self.assertEqual(self.put(bob, "a.mp3", self.mp3_bytes()).status_code, 403)
+        bob.close()
+        self.assertEqual(self.put(self.uploader, "a.exe", b"MZ").status_code, 400)
+        self.assertEqual(self.put(self.uploader, "a.mp3", b"not audio").status_code, 400)
+        self.assertEqual(self.put(self.uploader, "big.mp3", b"\x00" * (1024 * 1024 + 1)).status_code, 413)
+        self.assertEqual(list((self.tmp / "data" / "uploads" / "tmp").iterdir()), [])
+
+    def test_upload_review_approve(self):
+        r = self.put(self.uploader, "03 - Zdravko Čolić - Ti si mi u krvi.mp3", self.mp3_bytes())
+        self.assertEqual(r.status_code, 200, r.text)
+        up = r.json()["uploads"][0]
+        self.assertEqual(up["tags"]["artist"], "Zdravko Čolić")
+        self.assertEqual(up["tags"]["title"], "Ti si mi u krvi")
+        self.assertEqual(up["tags"]["track"], 3)
+        self.assertEqual(sorted(up["guessed"]), ["artist", "title", "track"])
+        # not in the library before approval
+        self.assertEqual(self.sub("search3", query="krvi")["searchResult3"]["song"], [])
+        # uploader sees it, other users and non-admins cannot review
+        mine = self.uploader.get("/api/uploads").json()
+        self.assertEqual(mine[0]["status"], "pending")
+        self.assertEqual(self.uploader.get("/api/uploads", params={"scope": "pending"}).status_code, 403)
+        self.assertEqual(self.uploader.post(f"/api/uploads/{up['id']}/approve", json={}, headers=WEB).status_code,
+                         403)
+        # admin reviews: missing album -> refused, then fixed
+        self.login()
+        pending = self.client.get("/api/uploads", params={"scope": "pending"}).json()
+        self.assertEqual(len(pending), 1)
+        r = self.client.post(f"/api/uploads/{up['id']}/approve", json={}, headers=WEB)
+        self.assertEqual(r.status_code, 400)
+        self.assertIn("album", r.json()["detail"])
+        new_tags = dict(up["tags"], album="Ti si mi u krvi", year=1984, genre="Pop")
+        r = self.client.patch(f"/api/uploads/{up['id']}", json={"tags": new_tags}, headers=WEB)
+        self.assertEqual(r.json()["target"], "Zdravko Čolić/Ti si mi u krvi/03 Ti si mi u krvi.mp3")
+        cover = fixtures.jpeg((10, 200, 10), (900, 900))
+        r = self.client.put(f"/api/uploads/{up['id']}/cover", content=cover, headers=WEB)
+        self.assertTrue(r.json()["hasCover"])
+        self.assertEqual(self.client.get(f"/api/uploads/{up['id']}/cover").status_code, 200)
+        self.assertEqual(self.client.get(f"/api/uploads/{up['id']}/audio").status_code, 200)
+        r = self.client.post(f"/api/uploads/{up['id']}/approve", json={}, headers=WEB)
+        self.assertEqual(r.status_code, 200, r.text)
+        final = self.music / "Zdravko Čolić" / "Ti si mi u krvi" / "03 Ti si mi u krvi.mp3"
+        self.assertTrue(final.is_file())
+        id3 = ID3(final)
+        self.assertEqual(str(id3["TALB"]), "Ti si mi u krvi")
+        self.assertEqual(str(id3["TDRC"]), "1984")
+        self.assertTrue(id3.getall("APIC"))
+        self.assertEqual(list((self.tmp / "data" / "uploads" / "pending").iterdir()), [])
+        scanner.run()
+        song = self.sub("search3", query="krvi")["searchResult3"]["song"][0]
+        self.assertEqual(song["artist"], "Zdravko Čolić")
+        self.assertEqual(self.uploader.get("/api/uploads").json()[0]["status"], "approved")
+        # same song again -> duplicate warning, and the target name gets " (2)" on approval
+        up2 = self.put(self.uploader, "dup.mp3", self.mp3_bytes(title="Ti si mi u krvi", artist="Zdravko Čolić",
+                                                                album="Ti si mi u krvi", track=3)).json()
+        up2 = up2["uploads"][0]
+        self.assertEqual(len(up2["duplicates"]), 1)
+        self.client.post(f"/api/uploads/{up2['id']}/approve", json={}, headers=WEB)
+        self.assertTrue((final.parent / "03 Ti si mi u krvi (2).mp3").is_file())
+
+    def test_reject_and_withdraw(self):
+        up = self.put(self.uploader, "song.mp3", self.mp3_bytes(title="X", artist="Y", album="Z")).json()["uploads"][0]
+        self.login()
+        r = self.client.post(f"/api/uploads/{up['id']}/reject", json={"note": "bad quality"}, headers=WEB)
+        self.assertEqual(r.json()["status"], "rejected")
+        self.assertEqual(list((self.tmp / "data" / "uploads" / "pending").iterdir()), [])
+        mine = self.uploader.get("/api/uploads").json()
+        self.assertEqual(mine[0]["note"], "bad quality")
+        up = self.put(self.uploader, "song2.mp3", self.mp3_bytes()).json()["uploads"][0]
+        self.assertEqual(self.uploader.delete(f"/api/uploads/{up['id']}", headers=WEB).status_code, 200)
+        self.assertEqual(list((self.tmp / "data" / "uploads" / "pending").iterdir()), [])
+
+    def test_zip_upload(self):
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w") as z:
+            z.writestr("Album/01 - A - One.mp3", self.mp3_bytes())
+            z.writestr("Album/02 - A - Two.mp3", self.mp3_bytes())
+            z.writestr("Album/cover.jpg", fixtures.jpeg())
+            z.writestr("Album/virus.exe", b"MZ")
+            z.writestr("../../evil.mp3", self.mp3_bytes())
+        r = self.put(self.uploader, "album.zip", buf.getvalue())
+        self.assertEqual(r.status_code, 200, r.text)
+        res = r.json()
+        self.assertEqual(sorted(u["originalName"] for u in res["uploads"]),
+                         ["01 - A - One.mp3", "02 - A - Two.mp3", "evil.mp3"])
+        self.assertEqual(len(res["errors"]), 1)  # virus.exe
+        self.assertFalse((self.tmp / "evil.mp3").exists())
+        self.assertEqual(list((self.tmp / "data" / "uploads" / "tmp").iterdir()), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

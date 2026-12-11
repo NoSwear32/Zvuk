@@ -1,0 +1,241 @@
+"""SQLite storage. One connection per thread, WAL mode so the scanner never blocks readers."""
+from __future__ import annotations
+
+import sqlite3
+import threading
+from contextlib import contextmanager
+
+from . import config
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
+
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    password_enc TEXT NOT NULL,
+    is_admin INTEGER NOT NULL DEFAULT 0,
+    can_upload INTEGER NOT NULL DEFAULT 0,
+    can_download INTEGER NOT NULL DEFAULT 1,
+    created_at INTEGER NOT NULL,
+    last_seen INTEGER
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    user_agent TEXT
+);
+
+CREATE TABLE IF NOT EXISTS tracks (
+    id TEXT PRIMARY KEY,
+    path TEXT NOT NULL UNIQUE,          -- relative to the music folder, '/' separated
+    dir_id TEXT NOT NULL,
+    mtime REAL NOT NULL,
+    size INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    artist TEXT NOT NULL,
+    artist_id TEXT NOT NULL,
+    album_artist TEXT NOT NULL,
+    album_artist_id TEXT NOT NULL,
+    album TEXT NOT NULL,
+    album_id TEXT NOT NULL,
+    track INTEGER NOT NULL DEFAULT 0,
+    disc INTEGER NOT NULL DEFAULT 0,
+    year INTEGER NOT NULL DEFAULT 0,
+    genres TEXT NOT NULL DEFAULT '',    -- '\x1f' separated
+    compilation INTEGER NOT NULL DEFAULT 0,
+    duration REAL NOT NULL DEFAULT 0,
+    bitrate INTEGER NOT NULL DEFAULT 0, -- kbps
+    samplerate INTEGER NOT NULL DEFAULT 0,
+    channels INTEGER NOT NULL DEFAULT 0,
+    bitdepth INTEGER NOT NULL DEFAULT 0,
+    codec TEXT NOT NULL DEFAULT '',
+    suffix TEXT NOT NULL,
+    has_cover INTEGER NOT NULL DEFAULT 0,
+    lyrics TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    search TEXT NOT NULL DEFAULT '',
+    sort_title TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS tracks_album ON tracks(album_id, disc, track);
+CREATE INDEX IF NOT EXISTS tracks_artist ON tracks(artist_id);
+CREATE INDEX IF NOT EXISTS tracks_album_artist ON tracks(album_artist_id);
+CREATE INDEX IF NOT EXISTS tracks_dir ON tracks(dir_id);
+CREATE INDEX IF NOT EXISTS tracks_sort ON tracks(sort_title);
+
+CREATE TABLE IF NOT EXISTS track_genres (
+    track_id TEXT NOT NULL,
+    genre TEXT NOT NULL,
+    PRIMARY KEY (track_id, genre)
+);
+CREATE INDEX IF NOT EXISTS track_genres_genre ON track_genres(genre COLLATE NOCASE);
+
+CREATE TABLE IF NOT EXISTS albums (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    artist TEXT NOT NULL,
+    artist_id TEXT NOT NULL,
+    year INTEGER NOT NULL DEFAULT 0,
+    genre TEXT NOT NULL DEFAULT '',
+    song_count INTEGER NOT NULL DEFAULT 0,
+    duration REAL NOT NULL DEFAULT 0,
+    compilation INTEGER NOT NULL DEFAULT 0,
+    cover_track_id TEXT,
+    cover_path TEXT,
+    created_at INTEGER NOT NULL,
+    search TEXT NOT NULL DEFAULT '',
+    sort_name TEXT NOT NULL DEFAULT '',
+    artist_sort TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS albums_artist ON albums(artist_id);
+CREATE INDEX IF NOT EXISTS albums_sort ON albums(sort_name);
+CREATE INDEX IF NOT EXISTS albums_created ON albums(created_at);
+
+CREATE TABLE IF NOT EXISTS artists (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    sort_name TEXT NOT NULL DEFAULT '',
+    search TEXT NOT NULL DEFAULT '',
+    album_count INTEGER NOT NULL DEFAULT 0,
+    song_count INTEGER NOT NULL DEFAULT 0,
+    cover_album_id TEXT
+);
+CREATE INDEX IF NOT EXISTS artists_sort ON artists(sort_name);
+
+CREATE TABLE IF NOT EXISTS dirs (
+    id TEXT PRIMARY KEY,
+    path TEXT NOT NULL UNIQUE,
+    parent_id TEXT,
+    name TEXT NOT NULL,
+    cover_path TEXT
+);
+CREATE INDEX IF NOT EXISTS dirs_parent ON dirs(parent_id);
+
+-- Per-user data about songs, albums and artists. Keyed by stable ids, so it survives rescans.
+CREATE TABLE IF NOT EXISTS annotations (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    item_id TEXT NOT NULL,
+    starred_at INTEGER,
+    rating INTEGER NOT NULL DEFAULT 0,
+    play_count INTEGER NOT NULL DEFAULT 0,
+    last_played INTEGER,
+    PRIMARY KEY (user_id, item_id)
+);
+
+CREATE TABLE IF NOT EXISTS plays (
+    id INTEGER PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    track_id TEXT NOT NULL,
+    played_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS plays_user ON plays(user_id, played_at);
+
+CREATE TABLE IF NOT EXISTS playlists (
+    id INTEGER PRIMARY KEY,
+    owner_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    comment TEXT NOT NULL DEFAULT '',
+    public INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS playlist_tracks (
+    playlist_id INTEGER NOT NULL REFERENCES playlists(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL,
+    track_id TEXT NOT NULL,
+    PRIMARY KEY (playlist_id, position)
+);
+
+CREATE TABLE IF NOT EXISTS play_queues (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    track_ids TEXT NOT NULL,
+    current TEXT,
+    position_ms INTEGER NOT NULL DEFAULT 0,
+    changed_at INTEGER NOT NULL,
+    changed_by TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS uploads (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    username TEXT NOT NULL,
+    batch_id TEXT NOT NULL,
+    original_name TEXT NOT NULL,
+    stored_name TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    suffix TEXT NOT NULL,
+    duration REAL NOT NULL DEFAULT 0,
+    bitrate INTEGER NOT NULL DEFAULT 0,
+    tags TEXT NOT NULL,                 -- JSON, the values that will be written on approval
+    guessed TEXT NOT NULL DEFAULT '[]', -- JSON list of tag names guessed from the file name
+    has_cover INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending',  -- pending | approved | rejected
+    note TEXT NOT NULL DEFAULT '',
+    final_path TEXT,
+    created_at INTEGER NOT NULL,
+    reviewed_at INTEGER,
+    reviewed_by TEXT
+);
+CREATE INDEX IF NOT EXISTS uploads_status ON uploads(status, created_at);
+CREATE INDEX IF NOT EXISTS uploads_user ON uploads(user_id, created_at);
+"""
+
+_local = threading.local()
+
+
+def _open() -> sqlite3.Connection:
+    con = sqlite3.connect(config.cfg.db_path, timeout=30, isolation_level=None, check_same_thread=False)
+    con.row_factory = sqlite3.Row
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("PRAGMA synchronous=NORMAL")
+    con.execute("PRAGMA foreign_keys=ON")
+    con.execute("PRAGMA busy_timeout=30000")
+    return con
+
+
+def get() -> sqlite3.Connection:
+    """The calling thread's connection (created on first use)."""
+    con = getattr(_local, "con", None)
+    if con is None or getattr(_local, "path", None) != config.cfg.db_path:
+        con = _open()
+        _local.con = con
+        _local.path = config.cfg.db_path
+    return con
+
+
+def new_connection() -> sqlite3.Connection:
+    """A private connection for long jobs (the scanner)."""
+    return _open()
+
+
+@contextmanager
+def transaction(con: sqlite3.Connection | None = None):
+    con = con or get()
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        yield con
+    except BaseException:
+        con.execute("ROLLBACK")
+        raise
+    else:
+        con.execute("COMMIT")
+
+
+def init() -> None:
+    con = get()
+    con.executescript(SCHEMA)
+    con.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', '1')")
+
+
+def meta_get(key: str, default: str | None = None) -> str | None:
+    row = get().execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+    return row[0] if row else default
+
+
+def meta_set(key: str, value: str) -> None:
+    get().execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                  (key, value))

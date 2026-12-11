@@ -1,0 +1,21 @@
+# TrueNAS SCALE 24.10 or newer: Apps -> Discover Apps -> ⋮ -> Install via YAML.
+# Replace the two /mnt/... paths with your own datasets before installing.
+services:
+  zvuk:
+    image: ghcr.io/noswear32/zvuk:latest
+    container_name: zvuk
+    restart: unless-stopped
+    user: "568:568"            # TrueNAS "apps" user; must be able to read+write both datasets
+    ports:
+      - "4747:4747"
+    environment:
+      ZVUK_ADMIN_USER: "admin"
+      # Optional: set a first admin password (8+ characters). Leave empty and the
+      # generated one is printed once in the app's logs on the very first start.
+      ZVUK_ADMIN_PASSWORD: ""
+      ZVUK_SCAN_INTERVAL_MIN: "60"
+      ZVUK_UPLOAD_MAX_MB: "200"
+      ZVUK_UPLOAD_PENDING_MAX_GB: "20"
+    volumes:
+      - /mnt/tank/media/music:/music        # your music (write access needed to add approved uploads)
+      - /mnt/tank/apps/zvuk:/data           # database, settings, cover cache, uploads waiting for review

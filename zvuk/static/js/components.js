@@ -1,0 +1,297 @@
+// Reusable pieces: song tables, album/artist cards, star and rating controls, song menus.
+import { sub, list, downloadUrl } from './api.js';
+import { h, icon, iconBtn, cover, fmtTime, toast, showError, showMenu, dialog, plural } from './ui.js';
+
+// Shared app state (filled in by main.js).
+export const app = { player: null, me: null, playlistsChanged: () => {} };
+
+export function link(href, text, cls = '') {
+  return h('a', { href, class: cls, text });
+}
+
+export const albumHref = (id) => `#/album/${encodeURIComponent(id)}`;
+export const artistHref = (id) => `#/artist/${encodeURIComponent(id)}`;
+
+// ---------------------------------------------------------------- loading songs of things
+export async function albumSongs(id) {
+  return list((await sub('getAlbum', { id })).album.song);
+}
+
+export async function artistSongs(id) {
+  const artist = (await sub('getArtist', { id })).artist;
+  const albums = list(artist.album);
+  const all = [];
+  for (const al of albums) all.push(...await albumSongs(al.id));
+  return all;
+}
+
+export async function playAlbum(id, shuffle = false) {
+  try {
+    const songs = await albumSongs(id);
+    app.player.playList(songs, 0, { shuffle });
+  } catch (e) { showError(e); }
+}
+
+// ---------------------------------------------------------------- star / rating
+export function starButton(item, kind) {
+  const param = { song: 'id', album: 'albumId', artist: 'artistId' }[kind] || 'id';
+  const btn = iconBtn(item.starred ? 'heart' : 'heartOutline', item.starred ? 'Remove from favorites' : 'Add to favorites',
+    async (e) => {
+      e.stopPropagation();
+      const on = !item.starred;
+      try {
+        await sub(on ? 'star' : 'unstar', { [param]: item.id });
+        item.starred = on ? new Date().toISOString() : undefined;
+        btn.replaceChildren(icon(on ? 'heart' : 'heartOutline'));
+        btn.classList.toggle('starred', on);
+        btn.title = on ? 'Remove from favorites' : 'Add to favorites';
+        document.querySelectorAll(`[data-star="${CSS.escape(item.id)}"]`).forEach((b) => {
+          if (b !== btn) { b.replaceChildren(icon(on ? 'heart' : 'heartOutline')); b.classList.toggle('starred', on); }
+        });
+      } catch (err) { showError(err); }
+    }, `sm${item.starred ? ' starred' : ''}`);
+  btn.dataset.star = item.id;
+  return btn;
+}
+
+export function ratingStars(item) {
+  const box = h('div', { class: 'rating', title: 'Your rating' });
+  const paint = () => [...box.children].forEach((b, i) => b.classList.toggle('on', i < (item.userRating || 0)));
+  for (let n = 1; n <= 5; n++) {
+    box.append(h('button', {
+      type: 'button', 'aria-label': `${n} stars`,
+      onclick: async (e) => {
+        e.stopPropagation();
+        const value = item.userRating === n ? 0 : n;
+        try {
+          await sub('setRating', { id: item.id, rating: value });
+          item.userRating = value || undefined;
+          paint();
+        } catch (err) { showError(err); }
+      },
+    }, icon('star')));
+  }
+  paint();
+  return box;
+}
+
+// ---------------------------------------------------------------- add to playlist
+export async function addToPlaylist(songs) {
+  songs = list(songs);
+  if (!songs.length) return;
+  let playlists = [];
+  try {
+    playlists = list((await sub('getPlaylists')).playlists.playlist).filter((p) => !p.readonly);
+  } catch (e) { showError(e); return; }
+  const nameInput = h('input', { class: 'input', placeholder: 'New playlist name', maxlength: 200 });
+  const add = async (pl) => {
+    try {
+      await sub('updatePlaylist', { playlistId: pl.id, songIdToAdd: songs.map((s) => s.id) });
+      toast(`Added ${plural(songs.length, 'song')} to “${pl.name}”`);
+      app.playlistsChanged();
+      return true;
+    } catch (e) { showError(e); return false; }
+  };
+  let close;
+  const body = h('div', { class: 'form-grid' },
+    playlists.length ? h('div', { class: 'pick-list' }, playlists.map((pl) => h('button', {
+      type: 'button',
+      onclick: async () => { if (await add(pl)) close(); },
+    }, icon('playlist'), h('span', { class: 'ellipsis' }, pl.name), h('span', { class: 'spacer' }),
+    h('span', { class: 'faint', text: plural(pl.songCount, 'song') })))) : h('p', { class: 'muted', text: 'You have no playlists yet.' }),
+    h('label', { class: 'field' }, 'Or create a new one', nameInput));
+  const done = dialog(`Add ${plural(songs.length, 'song')} to playlist`, body, [
+    { label: 'Cancel', value: null },
+    {
+      label: 'Create & add', primary: true, submit: true,
+      action: async () => {
+        const name = nameInput.value.trim();
+        if (!name) { nameInput.classList.add('bad'); return false; }
+        try {
+          await sub('createPlaylist', { name, songId: songs.map((s) => s.id) });
+          toast(`Created “${name}”`);
+          app.playlistsChanged();
+          return true;
+        } catch (e) { showError(e); return false; }
+      },
+    },
+  ], { onOpen: (c) => { close = () => c(true); } });
+  await done;
+}
+
+// ---------------------------------------------------------------- song menu
+export function songMenu(ev, song, extra = []) {
+  const p = app.player;
+  const rate = ratingStars(song);
+  showMenu(ev, [
+    { label: 'Play next', icon: 'playNext', action: () => p.playNext([song]) },
+    { label: 'Add to queue', icon: 'queue', action: () => p.enqueue([song]) },
+    { label: 'Add to playlist…', icon: 'add', action: () => addToPlaylist([song]) },
+    'sep',
+    song.albumId ? { label: 'Go to album', icon: 'album', action: () => { location.hash = albumHref(song.albumId); } } : null,
+    song.artistId ? { label: 'Go to artist', icon: 'artist', action: () => { location.hash = artistHref(song.artistId); } } : null,
+    app.me.canDownload ? { label: 'Download', icon: 'download', action: () => { location.href = downloadUrl(song.id); } } : null,
+    'sep',
+    { node: h('div', { class: 'menu-row' }, 'Rating', h('span', { class: 'spacer' }), rate) },
+    ...extra,
+  ]);
+}
+
+// ---------------------------------------------------------------- song table
+/**
+ * opts: { album: show album column, cover: show cover, number: 'track' | 'index',
+ *         discs: group by disc, extra: (song) => text, menuExtra: (song, i) => items,
+ *         reorder: (from, to) => void }
+ */
+export function songTable(songs, opts = {}) {
+  songs = list(songs);
+  const { album = true, number = 'index' } = opts;
+  const table = h('table', { class: 'songs' });
+  const head = h('tr', {},
+    h('th', { class: 'c-num', text: '#' }),
+    opts.cover ? h('th', { class: 'c-cover' }) : null,
+    h('th', { text: 'Title' }),
+    album ? h('th', { class: 'c-album', text: 'Album' }) : null,
+    opts.extra ? h('th', { class: 'c-extra', text: opts.extraLabel || '' }) : null,
+    h('th', { class: 'c-dur', text: '' }, icon('history')),
+    h('th', { class: 'c-act' }));
+  table.append(h('thead', {}, head));
+  const tbody = h('tbody');
+  const multiDisc = opts.discs && new Set(songs.map((s) => s.discNumber || 1)).size > 1;
+  let lastDisc = null;
+  const cols = 4 + (opts.cover ? 1 : 0) + (album ? 1 : 0) + (opts.extra ? 1 : 0);
+  songs.forEach((s, i) => {
+    if (multiDisc && (s.discNumber || 1) !== lastDisc) {
+      lastDisc = s.discNumber || 1;
+      tbody.append(h('tr', { class: 'disc' }, h('td', { colspan: cols }, icon('album'), ` Disc ${lastDisc}`)));
+    }
+    const play = () => app.player.playList(songs, i);
+    const row = h('tr', { class: 'song', dataset: { id: s.id, i: String(i) } },
+      h('td', { class: 'c-num' },
+        h('span', { class: 'n', text: number === 'track' ? (s.track || '') : i + 1 }),
+        h('button', { class: 'p play-btn-sm', 'aria-label': 'Play', type: 'button', onclick: play }, icon('play'))),
+      opts.cover ? h('td', { class: 'c-cover' }, cover(s.coverArt, 80)) : null,
+      h('td', {},
+        h('div', { class: 't-title ellipsis', text: s.title }),
+        h('div', { class: 't-sub ellipsis' }, s.artistId ? link(artistHref(s.artistId), s.artist) : s.artist)),
+      album ? h('td', { class: 'c-album ellipsis' }, s.albumId ? link(albumHref(s.albumId), s.album, 'muted') : s.album) : null,
+      opts.extra ? h('td', { class: 'c-extra ellipsis', text: opts.extra(s, i) }) : null,
+      h('td', { class: 'c-dur', text: fmtTime(s.duration) }),
+      h('td', { class: 'c-act' }, starButton(s, 'song'),
+        iconBtn('more', 'More', (e) => { e.stopPropagation(); songMenu(e, s, opts.menuExtra ? opts.menuExtra(s, i) : []); }, 'sm')));
+    row.addEventListener('dblclick', (e) => { if (!e.target.closest('a,button')) play(); });
+    row.addEventListener('click', (e) => {
+      if (e.target.closest('a,button')) return;
+      if (window.matchMedia('(max-width: 900px)').matches) play();
+    });
+    row.addEventListener('contextmenu', (e) => { e.preventDefault(); songMenu(e, s, opts.menuExtra ? opts.menuExtra(s, i) : []); });
+    if (opts.reorder) makeDraggable(row, i, opts.reorder, tbody);
+    tbody.append(row);
+  });
+  table.append(tbody);
+  markPlaying(table);
+  return table;
+}
+
+function makeDraggable(row, index, onMove, container) {
+  row.draggable = true;
+  row.addEventListener('dragstart', (e) => {
+    e.dataTransfer.effectAllowed = 'move';
+    e.dataTransfer.setData('text/plain', String(index));
+    row.classList.add('dragging');
+  });
+  row.addEventListener('dragend', () => {
+    row.classList.remove('dragging');
+    container.querySelectorAll('.drop-above').forEach((r) => r.classList.remove('drop-above'));
+  });
+  row.addEventListener('dragover', (e) => { e.preventDefault(); row.classList.add('drop-above'); });
+  row.addEventListener('dragleave', () => row.classList.remove('drop-above'));
+  row.addEventListener('drop', (e) => {
+    e.preventDefault();
+    row.classList.remove('drop-above');
+    const from = Number(e.dataTransfer.getData('text/plain'));
+    let to = index;
+    if (from < to) to -= 1;
+    if (Number.isInteger(from) && from !== to) onMove(from, to);
+  });
+}
+
+export function markPlaying(root = document) {
+  const cur = app.player && app.player.current;
+  root.querySelectorAll('tr.song').forEach((tr) => tr.classList.toggle('playing', !!cur && tr.dataset.id === cur.id));
+}
+
+// ---------------------------------------------------------------- cards
+export function albumCard(al) {
+  return h('div', { class: 'card' },
+    h('div', { class: 'cover-box' }, cover(al.coverArt, 300),
+      h('button', {
+        class: 'play-fab', type: 'button', 'aria-label': `Play ${al.name}`,
+        onclick: (e) => { e.preventDefault(); playAlbum(al.id); },
+      }, icon('play'))),
+    h('div', { class: 'title ellipsis' }, h('a', { class: 'stretch', href: albumHref(al.id), text: al.name || al.title })),
+    h('div', { class: 'meta ellipsis' },
+      al.artistId ? link(artistHref(al.artistId), al.artist) : al.artist,
+      al.year ? ` · ${al.year}` : ''));
+}
+
+export function artistCard(ar) {
+  return h('div', { class: 'card' },
+    cover(ar.coverArt, 300, { round: true, fallback: 'artist' }),
+    h('div', { class: 'title ellipsis' }, h('a', { class: 'stretch', href: artistHref(ar.id), text: ar.name })),
+    h('div', { class: 'meta', text: ar.albumCount !== undefined ? plural(ar.albumCount, 'album') : '' }));
+}
+
+export function playlistCard(pl) {
+  return h('div', { class: 'card' },
+    cover(pl.coverArt, 300, { fallback: 'playlist' }),
+    h('div', { class: 'title ellipsis' }, h('a', { class: 'stretch', href: `#/playlist/${pl.id}`, text: pl.name })),
+    h('div', { class: 'meta ellipsis', text: `${plural(pl.songCount, 'song')}${pl.readonly ? ` · by ${pl.owner}` : (pl.public ? ' · shared' : '')}` }));
+}
+
+export function grid(items, card) {
+  const g = h('div', { class: 'grid' });
+  list(items).forEach((it) => g.append(card(it)));
+  return g;
+}
+
+export function shelf(items, card) {
+  const s = h('div', { class: 'shelf' });
+  list(items).forEach((it) => s.append(card(it)));
+  return s;
+}
+
+export function empty(text, iconName = 'note') {
+  return h('div', { class: 'empty' }, icon(iconName), text);
+}
+
+export function section(title, content, moreHref) {
+  return h('section', { class: 'section' },
+    h('div', { class: 'section-head' }, h('h2', { text: title }), moreHref ? link(moreHref, 'Show all') : null),
+    content);
+}
+
+/** Button that loads further pages. loader(offset) -> items. */
+export function pager(container, loader, render, pageSize) {
+  let offset = 0;
+  let done = false;
+  let busy = false;
+  const btn = h('button', { class: 'btn', type: 'button', text: 'Load more' });
+  const wrap = h('div', { class: 'load-more' }, btn);
+  const more = async () => {
+    if (busy || done) return;
+    busy = true;
+    btn.disabled = true;
+    try {
+      const items = await loader(offset);
+      offset += items.length;
+      render(items);
+      if (items.length < pageSize) { done = true; io.disconnect(); wrap.remove(); }
+    } catch (e) { showError(e); } finally { busy = false; btn.disabled = false; }
+  };
+  btn.addEventListener('click', more);
+  const io = new IntersectionObserver((entries) => { if (entries.some((x) => x.isIntersecting)) more(); }, { rootMargin: '400px' });
+  io.observe(wrap);
+  container.append(wrap);
+  return more();
+}
