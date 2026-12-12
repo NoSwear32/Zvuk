@@ -98,6 +98,33 @@ export function swapIcon(btn, name) {
   btn.replaceChildren(icon(name, 'swap'));
 }
 
+/** Shuffle / repeat icons for the player: two rounded arrows, each drawn twice (a muted base and a coloured layer that sweeps in left to right). */
+const MODE_PATHS = {
+  shuffle: { a: 'M3 7h3c3.4 0 5.2 2.1 6.6 5s3.2 5 6.4 5h1M17.4 14.3l3 2.7-3 2.7',
+             b: 'M3 17h3c1.6 0 2.8-.5 3.8-1.4M14.2 8.4C15.1 7.5 16.4 7 18 7h2M17.4 4.3l3 2.7-3 2.7' },
+  repeat: { a: 'M4 12v-1.5A3.5 3.5 0 0 1 7.5 7H19.5M16.9 4.2L19.7 7l-2.8 2.8',
+            b: 'M7 14.2L4.2 17 7 19.8M4.2 17h12.3a3.5 3.5 0 0 0 3.5-3.5V12' },
+};
+export function modeIcon(kind) {
+  const NS = 'http://www.w3.org/2000/svg';
+  const mk = (tag, attrs, parent) => {
+    const el = document.createElementNS(NS, tag);
+    Object.entries(attrs).forEach(([k, v]) => el.setAttribute(k, v));
+    parent?.append(el);
+    return el;
+  };
+  const svg = mk('svg', { viewBox: '0 0 24 24', class: 'i fx', 'aria-hidden': 'true' });
+  svg.dataset.icon = `${kind}-fx`;
+  const base = mk('g', { class: 'base' }, svg);
+  const lit = mk('g', { class: 'lit' }, svg);
+  for (const k of ['a', 'b']) {
+    mk('path', { class: k, d: MODE_PATHS[kind][k] }, base);
+    mk('path', { class: k, d: MODE_PATHS[kind][k], pathLength: '1' }, lit);
+  }
+  if (kind === 'repeat') mk('path', { class: 'one', d: 'M10.9 10.9l1.5-1.1v5' }, svg); // the "1" of repeat-one, never rotated
+  return svg;
+}
+
 export function iconBtn(name, title, onClick, cls = '') {
   return h('button', { class: `icon-btn ${cls}`.trim(), title, 'aria-label': title, type: 'button', onclick: onClick }, icon(name));
 }

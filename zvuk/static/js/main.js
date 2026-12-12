@@ -1,6 +1,6 @@
 // Entry point: login screen, page layout, router, player bar and the queue/lyrics drawer.
 import { api, sub, list } from './api.js';
-import { h, icon, iconBtn, swapIcon, cover, fmtTime, showError, debounce, paintRange, closeMenu } from './ui.js';
+import { h, icon, iconBtn, modeIcon, swapIcon, cover, fmtTime, showError, debounce, paintRange, closeMenu } from './ui.js';
 import { app, link, albumHref, artistHref, starButton, markPlaying, addToPlaylist, songMenu } from './components.js';
 import { Player } from './player.js';
 import * as V from './views.js';
@@ -283,8 +283,10 @@ function topbar() {
 function playerBar(p) {
   const np = h('div', { class: 'np' });
   const playBtn = h('button', { class: 'icon-btn big', type: 'button', 'aria-label': 'Play', onclick: () => p.toggle() }, icon('play'));
-  const shuffleBtn = iconBtn('shuffle', 'Shuffle', () => p.toggleShuffle());
-  const repeatBtn = iconBtn('repeat', 'Repeat', () => p.cycleRepeat());
+  const shuffleBtn = iconBtn('shuffle', 'Shuffle', () => p.toggleShuffle(), 'mode-btn');
+  const repeatBtn = iconBtn('repeat', 'Repeat', () => p.cycleRepeat(), 'mode-btn');
+  shuffleBtn.replaceChildren(modeIcon('shuffle'));
+  repeatBtn.replaceChildren(modeIcon('repeat'));
   const seek = h('input', { type: 'range', min: 0, max: 1000, value: 0, step: 1, 'aria-label': 'Position' });
   const cur = h('span', { text: '0:00' });
   const total = h('span', { text: '0:00' });
@@ -329,7 +331,7 @@ function playerBar(p) {
   const paintModes = () => {
     shuffleBtn.classList.toggle('on', p.shuffle);
     repeatBtn.classList.toggle('on', p.repeat !== 'off');
-    swapIcon(repeatBtn, p.repeat === 'one' ? 'repeatOne' : 'repeat');
+    repeatBtn.classList.toggle('one', p.repeat === 'one');
     repeatBtn.title = { off: 'Repeat: off', all: 'Repeat: all', one: 'Repeat: one song' }[p.repeat];
   };
   const paintVolume = () => {
@@ -345,7 +347,9 @@ function playerBar(p) {
   p.addEventListener('queue', () => { if (drawerMode === 'queue') renderDrawer(); });
   paintTrack(); paintState(); paintTime(); paintModes(); paintVolume();
 
-  return h('footer', { class: 'player' }, np,
+  return h('footer', { class: 'player' },
+    h('div', { class: 'bar-art', 'aria-hidden': 'true' }, h('i', { class: 'tl' }), h('i', { class: 'tl b' }), h('i', { class: 'br' }), h('i', { class: 'br b' })),
+    np,
     h('div', { class: 'controls' },
       h('div', { class: 'btns' }, shuffleBtn, iconBtn('prev', 'Previous', () => p.prev()), playBtn,
         iconBtn('next', 'Next', () => p.next()), repeatBtn),
