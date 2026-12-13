@@ -148,7 +148,10 @@ export async function review(_p, q) {
       field.firstElementChild.textContent += ' (guessed)';
     }
     const values = form.read;
+    let checked = '';
+    const checkBox = h('div', { role: 'status' });
     const show = (data) => {
+      if (`${data.tags.title}\n${data.tags.artist}` !== checked) checkBox.replaceChildren();
       found = data.artistMatches || [];
       matchBox.replaceChildren(...found.map((m) => h('div', { class: 'faint', text: `Already in Zvuk: ${m.name} – their albums are in the Album suggestions.` })));
       target.textContent = `→ ${data.target}`;
@@ -239,6 +242,19 @@ export async function review(_p, q) {
       onlineBtn.disabled = false;
     });
 
+    const checkBtn = h('button', {
+      class: 'btn small', type: 'button',
+      onclick: async () => {
+        try {
+          const { title, artist } = values();
+          const res = await api('/uploads/check', { method: 'POST', json: { title, artist } });
+          checked = `${title}\n${artist}`;
+          const text = res.full ? 'This song is already in the Zvuk'
+            : res.artists.length ? `There is a song with this title: ${res.artists.join(', ')}` : 'No song with this title in Zvuk';
+          checkBox.replaceChildren(res.full || res.artists.length ? h('div', { class: 'warnbox' }, icon('warning'), text) : h('div', { class: 'faint', text }));
+        } catch (e) { showError(e); }
+      },
+    }, icon('check'), 'Check');
     const listenBtn = h('button', { class: 'btn small', type: 'button' }, icon('play'), 'Listen');
     listenBtn.addEventListener('click', () => {
       if (previewBtn === listenBtn) { stopPreview(); return; }
@@ -276,8 +292,8 @@ export async function review(_p, q) {
         h('div', { class: 'review-meta' }, h('b', { text: u.originalName }),
           h('span', { text: `by ${u.user}` }), h('span', { text: fmtDate(u.created) }),
           h('span', { text: `${u.suffix.toUpperCase()} · ${fmtTime(u.duration)} · ${u.bitrate ? `${u.bitrate} kbps · ` : ''}${fmtSize(u.size)}` })),
-        fields, matchBox, onlineBox, h('div', { style: { marginTop: '8px' } }, target), dupBox,
-        h('div', { class: 'review-actions' }, listenBtn, guessBtn, onlineBtn, stageSelect(u),
+        fields, matchBox, onlineBox, h('div', { style: { marginTop: '8px' } }, target), dupBox, checkBox,
+        h('div', { class: 'review-actions' }, listenBtn, guessBtn, onlineBtn, checkBtn, stageSelect(u),
           h('button', { class: 'btn small primary', type: 'button', onclick: () => card.approve() }, icon('check'), 'Accept'),
           h('button', {
             class: 'btn small danger', type: 'button',

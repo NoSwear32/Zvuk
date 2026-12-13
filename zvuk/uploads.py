@@ -258,6 +258,19 @@ def duplicates(values: dict) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def check_song(title: str, artist: str) -> dict:
+    """Is this song in the library? {'full': title and artist both match, 'artists': others with this title}.
+    Case, accents and a leading article are ignored."""
+    if not title.strip():
+        raise UploadError("Fill in a title first")
+    rows = db.get().execute("SELECT artist FROM tracks WHERE sort_title=? ORDER BY artist",
+                            (sort_name(title),)).fetchall()
+    wanted = sort_name(artist)
+    if wanted and any(sort_name(r["artist"]) == wanted for r in rows):
+        return {"full": True, "artists": []}
+    return {"full": False, "artists": list(dict.fromkeys(r["artist"] for r in rows))}
+
+
 def artist_matches(name: str) -> list[dict]:
     """Library artists with this name (ignoring case, accents and a leading article) and their albums."""
     if not name:

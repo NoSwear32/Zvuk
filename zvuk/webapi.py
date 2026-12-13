@@ -479,6 +479,18 @@ async def upload_set_cover(upload_id: str, request: Request, user=Depends(admin_
     return await run_in_threadpool(work)
 
 
+@router.post("/uploads/check")
+async def upload_check(request: Request, user=Depends(admin_user)):
+    data = await _json(request)
+
+    def work():
+        try:
+            return uploads.check_song(str(data.get("title") or ""), str(data.get("artist") or ""))
+        except uploads.UploadError as e:
+            raise _upload_error(e)
+    return await run_in_threadpool(work)
+
+
 @router.post("/uploads/{upload_id}/lookup")
 async def upload_lookup(upload_id: str, request: Request, user=Depends(admin_user)):
     data = await _json(request)

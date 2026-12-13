@@ -831,6 +831,19 @@ class UploadTests(Base):
             r = self.client.patch(url, json={"tags": dict(up["tags"], title=old)}, headers=WEB).json()
             self.assertEqual((r["staleTitle"], r["nameGuess"]["title"]), (True, "Under Pressure"), old)
 
+    def test_check_song(self):
+        self.login()
+        check = lambda title, artist: self.client.post("/api/uploads/check",
+                                                       json={"title": title, "artist": artist}, headers=WEB).json()
+        self.assertEqual(check("RUZA", "dino merlin"), {"full": True, "artists": []})
+        self.assertEqual(check("Ruža", "Someone Else"), {"full": False, "artists": ["Dino Merlin"]})
+        self.assertEqual(check("Ruža", ""), {"full": False, "artists": ["Dino Merlin"]})
+        self.assertEqual(check("Nothing Like It", "Dino Merlin"), {"full": False, "artists": []})
+        r = self.client.post("/api/uploads/check", json={"title": " "}, headers=WEB)
+        self.assertEqual(r.status_code, 400)
+        r = self.uploader.post("/api/uploads/check", json={"title": "Ruža"}, headers=WEB)
+        self.assertEqual(r.status_code, 403)
+
     def test_adjust_title_case(self):
         node = shutil.which("node")
         if not node:
