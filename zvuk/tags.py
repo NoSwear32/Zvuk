@@ -310,6 +310,25 @@ def write(path: str | Path, values: dict, cover_jpeg: bytes | None = None) -> No
     f.save()
 
 
+def remove_cover(path: str | Path) -> None:
+    """Delete every embedded picture from a file (uploads only)."""
+    f = mutagen.File(path)
+    if f is None:
+        raise ValueError("not a recognised audio file")
+    tags = f.tags
+    if isinstance(f, FLAC):
+        f.clear_pictures()  # FLAC can carry pictures here and in the comments below
+    if isinstance(tags, ID3):
+        tags.delall("APIC")
+    elif isinstance(tags, MP4Tags):
+        tags.pop("covr", None)
+    elif isinstance(tags, VComment):
+        for name in ("metadata_block_picture", "coverart", "coverartmime"):
+            if name in tags:
+                del tags[name]
+    f.save()
+
+
 def _picture(jpeg: bytes) -> Picture:
     from PIL import Image
     with Image.open(io.BytesIO(jpeg)) as im:

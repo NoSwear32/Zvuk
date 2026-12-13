@@ -455,6 +455,28 @@ async def upload_set_cover(upload_id: str, request: Request, user=Depends(admin_
     return await run_in_threadpool(work)
 
 
+@router.post("/uploads/{upload_id}/lookup")
+async def upload_lookup(upload_id: str, request: Request, user=Depends(admin_user)):
+    data = await _json(request)
+
+    def work():
+        try:
+            return {"matches": uploads.lookup(upload_id, str(data.get("artist") or ""), str(data.get("title") or ""))}
+        except uploads.UploadError as e:
+            raise _upload_error(e)
+    return await run_in_threadpool(work)
+
+
+@router.delete("/uploads/{upload_id}/cover")
+def upload_remove_cover(upload_id: str, user=Depends(admin_user)):
+    try:
+        return uploads.remove_cover(upload_id)
+    except uploads.UploadError as e:
+        raise _upload_error(e)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
 @router.patch("/uploads/{upload_id}")
 async def upload_update(upload_id: str, request: Request, user=Depends(admin_user)):
     data = await _json(request)
@@ -473,7 +495,7 @@ async def upload_approve(upload_id: str, request: Request, user=Depends(admin_us
 
     def work():
         try:
-            return uploads.approve(upload_id, user["username"], data.get("tags"))
+            return uploads.approve(upload_id, user["username"], data.get("tags"), data.get("requester"))
         except uploads.UploadError as e:
             raise _upload_error(e)
     return await run_in_threadpool(work)

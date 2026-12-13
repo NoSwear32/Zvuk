@@ -11,8 +11,8 @@ import uuid
 import zipfile
 from pathlib import Path, PurePosixPath
 
-from . import config, db, tags
-from .scanner import artist_id_for, scanner
+from . import config, db, online, tags
+from .scanner import UNKNOWN_ALBUM, artist_id_for, scanner
 from .util import now, safe_component, sort_name, to_int
 
 log = logging.getLogger("zvuk.uploads")
@@ -74,18 +74,38 @@ def new_tmp_path(ext: str) -> Path:
 
 
 # ---------------------------------------------------------------- registering received files
-_TRACKNO = re.compile(r"^\s*(\d{1,3})\s*[-._)]?\s+")
+_TRACKNO = re.compile(r"^\s*(\d{1,3})\s*([-._)])?\s+")
+_JUNK = re.compile(r"[\(\[]\s*(?:official[^)\]]*|(?:music |lyrics? )?video|lyrics?|audio|hd|hq|4k|visuali[sz]er|"
+                   r"\d{2,3}\s*kbps|www\.[^)\]]*)\s*[\)\]]", re.IGNORECASE)
+_YEAR = re.compile(r"[\(\[]\s*((?:19|20)\d\d)\s*[\)\]]")
 
 
-def guess_from_name(stem: str) -> dict:
-    """'03 - Artist - Title' -> {'track': 3, 'artist': 'Artist', 'title': 'Title'}"""
+def guess_from_name(stem: str, loose: bool = False) -> dict:
+    """'03 - Artist - Title' -> {'track': 3, 'artist': 'Artist', 'title': 'Title'}
+    `loose` (the admin asked for a guess) also splits 'Artist-Title' without spaces."""
     out: dict = {}
-    s = stem.replace("_", " ")
-    m = _TRACKNO.match(s)
+    s = _JUNK.sub(" ", stem.replace("_", " "))
+    m = _YEAR.search(s)
     if m:
+        out["year"] = int(m.group(1))
+        s = s[:m.start()] + " " + s[m.end():]
+    s = " ".join(s.replace("–", " - ").replace("—", " - ").split())
+    m = _TRACKNO.match(s)
+    # "12 Song" is track 12, but in "50 Cent - Song" the number belongs to the artist
+    if m and (m.group(2) or m.group(1).startswith("0") or " - " not in s[m.end():]):
         out["track"] = int(m.group(1))
         s = s[m.end():]
     parts = [p.strip() for p in re.split(r"\s+-\s+", s) if p.strip()]
+    if loose and len(parts) == 1 and parts[0].count("-") == 1:
+        parts = [p.strip() for p in parts[0].split("-") if p.strip()]
+    # 'Artist - 03 - Title' and 'Artist - Album - 03 - Title'
+    for i in range(1, len(parts) - 1):
+        if parts[i].isdigit() and len(parts[i]) <= 3:
+            out["track"] = int(parts[i])
+            if i > 1:
+                out["album"] = " - ".join(parts[1:i])
+            parts = [parts[0], " - ".join(parts[i + 1:])]
+            break
     if len(parts) >= 2:
         out["artist"] = parts[0]
         out["title"] = " - ".join(parts[1:])
@@ -202,6 +222,21 @@ def duplicates(values: dict) -> list[dict]:
     return [dict(r) for r in rows]
 
 
+def artist_matches(name: str) -> list[dict]:
+    """Library artists with this name (ignoring case, accents and a leading article) and their albums."""
+    if not name:
+        return []
+    con = db.get()
+    out = []
+    for a in con.execute("SELECT id, name FROM artists WHERE sort_name=? ORDER BY name LIMIT 5",
+                         (sort_name(name),)).fetchall():
+        albums = con.execute("SELECT name, artist, year FROM albums WHERE artist_id=? AND name<>? ORDER BY sort_name",
+                             (a["id"], UNKNOWN_ALBUM)).fetchall()
+        out.append({"name": a["name"],
+                    "albums": [{"name": x["name"], "albumArtist": x["artist"], "year": x["year"]} for x in albums]})
+    return out
+
+
 def to_dict(r) -> dict:
     values = json.loads(r["tags"])
     d = {
@@ -215,6 +250,9 @@ def to_dict(r) -> dict:
     if r["status"] == "pending":
         d["target"] = target_path(values, r["suffix"])
         d["duplicates"] = duplicates(values)
+        d["userId"] = r["user_id"]
+        d["artistMatches"] = artist_matches(values.get("artist", ""))
+        d["nameGuess"] = guess_from_name(r["original_name"].rsplit(".", 1)[0], loose=True)
     elif r["status"] == "approved" and r["final_path"]:
         t = db.get().execute("SELECT album_id FROM tracks WHERE path=?", (r["final_path"],)).fetchone()
         d["albumId"] = t["album_id"] if t else None  # null until the scan has picked the file up
@@ -279,6 +317,26 @@ def set_cover(upload_id: str, jpeg: bytes) -> dict:
     return get(upload_id)
 
 
+def remove_cover(upload_id: str) -> dict:
+    r = _pending(upload_id)
+    path = pending_dir() / r["stored_name"]
+    tags.remove_cover(path)
+    db.get().execute("UPDATE uploads SET has_cover=?, size=? WHERE id=?",
+                     (int(tags.read(path)["has_cover"]), path.stat().st_size, upload_id))
+    return get(upload_id)
+
+
+def lookup(upload_id: str, artist: str, title: str) -> list[dict]:
+    r = _pending(upload_id)
+    artist, title = artist.strip()[:300], title.strip()[:300]
+    if not title:
+        raise UploadError("Fill in a title first")
+    try:
+        return online.search(artist, title, r["duration"] or 0)
+    except online.LookupFailed as exc:
+        raise UploadError(str(exc), 502)
+
+
 def _free_destination(dest: Path) -> Path:
     if not dest.exists():
         return dest
@@ -297,8 +355,20 @@ def _move(src: Path, dest: Path) -> None:
         src.unlink()
 
 
-def approve(upload_id: str, reviewer: str, values: dict | None = None) -> dict:
+def _requester_name(r, requester) -> str | None:
+    """Name for "Requested by". None = the uploader; 0 = nobody (the song counts as from Zvuk)."""
+    user_id = r["user_id"] if requester is None else to_int(requester, -1)
+    if requester is not None and user_id == 0:
+        return None
+    user = db.get().execute("SELECT name FROM users WHERE id=?", (user_id,)).fetchone()
+    if not user and requester is not None:
+        raise UploadError("The chosen requester no longer exists")
+    return user["name"] if user and user["name"] else r["username"]
+
+
+def approve(upload_id: str, reviewer: str, values: dict | None = None, requester=None) -> dict:
     r = _pending(upload_id)
+    added_by = _requester_name(r, requester)
     current = clean_tags(values) if values is not None else json.loads(r["tags"])
     missing = [k for k in REQUIRED if not current.get(k)]
     if missing:
@@ -323,11 +393,12 @@ def approve(upload_id: str, reviewer: str, values: dict | None = None) -> dict:
         raise UploadError(f"Could not approve: {exc}", 500)
     final = dest.relative_to(music).as_posix()
     con = db.get()
-    owner = con.execute("SELECT name FROM users WHERE id=?", (r["user_id"],)).fetchone()
     con.execute("UPDATE uploads SET status='approved', tags=?, final_path=?, reviewed_at=?, reviewed_by=? "
                 "WHERE id=?", (json.dumps(current), final, now(), reviewer, upload_id))
-    con.execute("INSERT OR REPLACE INTO track_sources(path, added_by) VALUES (?,?)",
-                (final, (owner["name"] if owner and owner["name"] else r["username"])))
+    if added_by:
+        con.execute("INSERT OR REPLACE INTO track_sources(path, added_by) VALUES (?,?)", (final, added_by))
+    else:  # a deleted file may have left a row for this path
+        con.execute("DELETE FROM track_sources WHERE path=?", (final,))
     log.info("%s approved %s -> %s", reviewer, r["original_name"], final)
     scanner.request()
     return get(upload_id)

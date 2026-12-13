@@ -102,7 +102,7 @@ export async function myUploads() {
 // ---------------------------------------------------------------- review (admin)
 export async function review(_p, q) {
   if (q.get('tab') === 'history') return reviewHistory();
-  const items = await api('/uploads?scope=pending');
+  const [items, people] = await Promise.all([api('/uploads?scope=pending'), api('/users')]);
   const el = h('div', {}, head('Review uploads', plural(items.length, 'file') + ' waiting',
     h('a', { class: 'btn', href: '#/admin/review?tab=history' }, icon('history'), 'History')));
   if (!items.length) { el.append(empty('Nothing to review. 🎉', 'inbox')); return el; }
@@ -131,16 +131,53 @@ export async function review(_p, q) {
     const saveState = h('span', { class: 'faint' });
     const target = h('div', { class: 'review-target' });
     const dupBox = h('div');
+    const matchBox = h('div', { class: 'review-match' });
+    const guessed = new Set(u.guessed || []);
+    const requester = h('select', { class: 'input' },
+      people.users.map((p) => h('option', { value: p.id, text: `${p.name} (${p.username})` })),
+      h('option', { value: 0, text: 'Nobody (shows as Zvuk)' }));
+    const known = people.users.some((p) => p.id === u.userId);
+    if (!known) requester.prepend(h('option', { value: '', text: `${u.user} (account deleted)` }));
+    requester.value = known ? u.userId : '';
     const check = h('input', { type: 'checkbox', 'aria-label': 'Select', onchange: refreshBar });
     for (const [key, label, cls] of FIELDS) {
       const input = h('input', { class: 'input', value: u.tags[key] ?? '', maxlength: 300, inputmode: ['track', 'disc', 'year'].includes(key) ? 'numeric' : null });
       inputs[key] = input;
-      const guessed = (u.guessed || []).includes(key);
-      fields.append(h('label', { class: `field ${cls}${guessed ? ' guessed' : ''}`, title: guessed ? 'Guessed from the file name – please check' : null },
-        label + (['title', 'artist', 'album'].includes(key) ? ' *' : '') + (guessed ? ' (guessed)' : ''), input));
+      const caption = h('span', { text: label + (['title', 'artist', 'album'].includes(key) ? ' *' : '') });
+      const field = h('label', { class: `field ${cls}` }, caption, input);
+      fields.append(field);
+      if (guessed.has(key)) markGuessed(field);
+    }
+    fields.append(h('label', { class: 'field w2' }, 'Requested by', requester));
+    function markGuessed(field) {
+      if (field.classList.contains('guessed')) return;
+      field.classList.add('guessed');
+      field.title = 'Guessed from the file name – please check';
+      field.firstElementChild.textContent += ' (guessed)';
     }
     const values = () => Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value.trim()]));
+    const showMatches = (matches) => matchBox.replaceChildren(...matches.map((m) => {
+      const pick = h('select', { class: 'input' },
+        h('option', { value: '', text: m.albums.length ? 'Choose an album…' : 'No albums yet' }),
+        m.albums.map((a, i) => h('option', { value: i, text: a.year ? `${a.name} (${a.year})` : a.name })),
+        h('option', { value: 'new', text: 'New album…' }));
+      const same = (a, b) => a.trim().toLowerCase() === b.toLowerCase();
+      const current = m.albums.findIndex((a) => same(inputs.album.value, a.name) && same(inputs.albumartist.value || inputs.artist.value, a.albumArtist));
+      if (current >= 0) pick.value = current;
+      pick.addEventListener('change', () => {
+        if (pick.value === '') return;
+        const a = m.albums[pick.value]; // undefined for "New album…"
+        inputs.artist.value = m.name; // the library's spelling, so the folder and artist do not split
+        inputs.albumartist.value = a ? a.albumArtist : m.name;
+        inputs.album.value = a ? a.name : '';
+        if (a && a.year && !inputs.year.value) inputs.year.value = a.year;
+        if (!a) inputs.album.focus();
+        save();
+      });
+      return h('label', { class: 'field' }, `Already in Zvuk: ${m.name}`, pick);
+    }));
     const show = (data) => {
+      showMatches(data.artistMatches || []);
       target.textContent = `→ ${data.target}`;
       dupBox.replaceChildren(...(data.duplicates && data.duplicates.length ? [h('div', { class: 'warnbox' }, icon('warning'),
         `Possibly already in the library: ${data.duplicates.map((d) => `${d.path} (${d.suffix}${d.bitrate ? `, ${d.bitrate} kbps` : ''})`).join(' · ')}`)] : []));
@@ -158,10 +195,21 @@ export async function review(_p, q) {
     Object.values(inputs).forEach((i) => i.addEventListener('input', () => { saveState.textContent = 'Editing…'; autosave(); }));
 
     const coverBox = h('div', { title: 'Click to change the cover' });
-    const paintCover = (bust) => coverBox.replaceChildren(cover(null, 200, { square: true, src: u.hasCover || bust ? `/api/uploads/${u.id}/cover?size=200&t=${bust || 0}` : '' }),
-    );
+    const removeArt = h('button', { class: 'btn small', type: 'button' }, 'Remove art');
+    const paintCover = (bust) => {
+      coverBox.replaceChildren(cover(null, 200, { square: true, src: u.hasCover ? `/api/uploads/${u.id}/cover?size=200&t=${bust}` : '' }));
+      coverBox.firstChild.append(h('div', { class: 'edit', text: 'Change' }));
+      removeArt.classList.toggle('hidden', !u.hasCover);
+    };
     paintCover(0);
-    coverBox.firstChild.append(h('div', { class: 'edit', text: 'Change' }));
+    removeArt.addEventListener('click', async () => {
+      try {
+        await api(`/uploads/${u.id}/cover`, { method: 'DELETE' });
+        u.hasCover = false;
+        paintCover(0);
+        toast('Album art removed');
+      } catch (e) { showError(e); }
+    });
     const coverInput = h('input', { type: 'file', accept: 'image/jpeg,image/png,image/webp', class: 'hidden' });
     coverBox.addEventListener('click', () => coverInput.click());
     coverInput.addEventListener('change', async () => {
@@ -173,9 +221,49 @@ export async function review(_p, q) {
         await api(`/uploads/${u.id}/cover`, { method: 'PUT', body: f, headers: { 'Content-Type': 'application/octet-stream' } });
         u.hasCover = true;
         paintCover(Date.now());
-        coverBox.firstChild.append(h('div', { class: 'edit', text: 'Change' }));
         toast('Cover replaced');
       } catch (e) { showError(e); }
+    });
+
+    // the button fills empty and previously guessed fields only, never real tags
+    const guessBtn = ['title', 'artist', 'album'].some((k) => !u.tags[k]) || guessed.size
+      ? h('button', {
+        class: 'btn small', type: 'button',
+        onclick: () => {
+          let n = 0;
+          for (const [k, v] of Object.entries(u.nameGuess || {})) {
+            if (inputs[k].value && !guessed.has(k)) continue;
+            if (inputs[k].value === String(v)) continue;
+            inputs[k].value = v;
+            guessed.add(k);
+            markGuessed(inputs[k].parentElement);
+            n += 1;
+          }
+          if (n) save(); else toast('The file name has nothing more to fill in');
+        },
+      }, icon('edit'), 'Fill from file name') : null;
+
+    const onlineBox = h('div', { class: 'review-online' });
+    const onlineBtn = h('button', { class: 'btn small', type: 'button', title: 'Sends the artist and title to musicbrainz.org' },
+      icon('search'), 'Search online');
+    const applyMatch = (m) => {
+      // an old track number belongs to the old album, and would end up in the file name
+      if (m.album && m.album.toLowerCase() !== inputs.album.value.trim().toLowerCase()) inputs.track.value = '';
+      for (const k of ['title', 'artist', 'album', 'year', 'track']) if (m[k]) inputs[k].value = m[k];
+      inputs.albumartist.value = m.albumartist; // a leftover album artist would file the song in the wrong folder
+      onlineBox.replaceChildren();
+      save();
+    };
+    onlineBtn.addEventListener('click', async () => {
+      onlineBtn.disabled = true;
+      onlineBox.replaceChildren(h('div', { class: 'faint', text: 'Searching MusicBrainz…' }));
+      try {
+        const { matches } = await api(`/uploads/${u.id}/lookup`, { method: 'POST', json: { artist: inputs.artist.value, title: inputs.title.value } });
+        onlineBox.replaceChildren(...(matches.length ? matches.map((m) => h('button', { class: 'btn small', type: 'button', onclick: () => applyMatch(m) },
+          [`${m.artist} – ${m.title}`, m.album, m.year && `first released ${m.year}`, m.duration && fmtTime(m.duration), m.note && m.note.slice(0, 60)].filter(Boolean).join(' · ')))
+          : [h('div', { class: 'faint', text: 'No match found. Check the spelling of the title and artist.' })]));
+      } catch (e) { onlineBox.replaceChildren(); showError(e); }
+      onlineBtn.disabled = false;
     });
 
     const listenBtn = h('button', { class: 'btn small', type: 'button' }, icon('play'), 'Listen');
@@ -195,7 +283,7 @@ export async function review(_p, q) {
       node.classList.add('busy');
       try {
         if (previewBtn === listenBtn) stopPreview();
-        const res = await api(`/uploads/${u.id}/approve`, { method: 'POST', json: { tags: values() } });
+        const res = await api(`/uploads/${u.id}/approve`, { method: 'POST', json: { tags: values(), requester: requester.value === '' ? null : Number(requester.value) } });
         node.remove();
         toast(`Added: ${res.finalPath}`);
         return true;
@@ -210,13 +298,13 @@ export async function review(_p, q) {
         return true;
       } catch (e) { node.classList.remove('busy'); showError(e); return false; } finally { refreshBar(); afterChange(); }
     };
-    node.append(check, h('div', {}, coverBox, coverInput),
+    node.append(check, h('div', {}, coverBox, coverInput, removeArt),
       h('div', { class: 'review-body' },
         h('div', { class: 'review-meta' }, h('b', { text: u.originalName }),
           h('span', { text: `by ${u.user}` }), h('span', { text: fmtDate(u.created) }),
           h('span', { text: `${u.suffix.toUpperCase()} · ${fmtTime(u.duration)} · ${u.bitrate ? `${u.bitrate} kbps · ` : ''}${fmtSize(u.size)}` })),
-        fields, h('div', { style: { marginTop: '8px' } }, target), dupBox,
-        h('div', { class: 'review-actions' }, listenBtn, stageSelect(u),
+        fields, matchBox, onlineBox, h('div', { style: { marginTop: '8px' } }, target), dupBox,
+        h('div', { class: 'review-actions' }, listenBtn, guessBtn, onlineBtn, stageSelect(u),
           h('button', { class: 'btn small primary', type: 'button', onclick: () => card.approve() }, icon('check'), 'Accept'),
           h('button', {
             class: 'btn small danger', type: 'button',

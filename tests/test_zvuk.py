@@ -1,6 +1,7 @@
 """End-to-end tests: python -m unittest discover -s tests"""
 from __future__ import annotations
 
+import base64
 import hashlib
 import io
 import json
@@ -10,12 +11,16 @@ import unittest
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
+from unittest import mock
+from urllib.error import HTTPError
+from urllib.parse import parse_qs, urlparse
 
 from fastapi.testclient import TestClient
+from mutagen.flac import FLAC
 from mutagen.id3 import ID3
 
 from tests import fixtures
-from zvuk import auth, config, media
+from zvuk import auth, config, media, online, tags, uploads
 from zvuk.app import create_app
 from zvuk.scanner import scanner
 
@@ -687,6 +692,119 @@ class UploadTests(Base):
         self.assertEqual((req["state"], req["note"]), ("rejected", "nope"))
         self.assertEqual(self.client.post(f"/api/uploads/{up['id']}/stage", json={"stage": "checking"},
                                           headers=WEB).status_code, 409)
+
+    # ---- review helpers
+    def pend(self, name="song.mp3", data=None, **tags):
+        """Upload as ana, then stay logged in as admin."""
+        r = self.put(self.uploader, name, data or self.mp3_bytes(**tags))
+        self.assertEqual(r.status_code, 200, r.text)
+        self.login()
+        return r.json()["uploads"][0]
+
+    def accept(self, up, **body):
+        return self.client.post(f"/api/uploads/{up['id']}/approve", json=body, headers=WEB)
+
+    def test_requester(self):
+        bob = next(u for u in self.client.get("/api/users").json()["users"] if u["username"] == "bob")
+        up = self.pend(title="Req", artist="A", album="B")
+        self.assertEqual(self.accept(up, requester=9999).status_code, 400)
+        self.assertEqual(self.accept(up, requester=bob["id"]).status_code, 200)
+        up = self.pend(title="Nobody", artist="A", album="B")
+        self.assertEqual(self.accept(up, requester=0).status_code, 200)
+        scanner.run()
+        self.assertEqual(self.sub("search3", query="req")["searchResult3"]["song"][0]["zvukAddedBy"], "Bob")
+        self.assertIsNone(self.sub("search3", query="nobody")["searchResult3"]["song"][0].get("zvukAddedBy"))
+
+    def test_artist_matches_and_albums(self):
+        up = self.pend(title="New", artist="DINO MERLIN")
+        self.assertEqual([m["name"] for m in up["artistMatches"]], ["Dino Merlin"])
+        self.assertEqual(up["artistMatches"][0]["albums"],
+                         [{"name": "Hotel Nacional", "albumArtist": "Dino Merlin", "year": 2014}])
+        # a leading article is ignored; an unknown artist matches nothing
+        self.assertEqual(self.pend(title="N", artist="Band")["artistMatches"][0]["name"], "The Band")
+        self.assertEqual(self.pend(title="N", artist="Nobody Here")["artistMatches"], [])
+
+    def test_remove_cover(self):
+        red = fixtures.jpeg()
+        flac = fixtures.make_flac(self.tmp / "src" / "c.flac", title="F", artist="A", album="B", cover=red)
+        f = FLAC(flac)  # a second copy of the art in the comments, which must go too
+        f["metadata_block_picture"] = [base64.b64encode(f.pictures[0].write()).decode()]
+        f.save()
+        for name, data in (("c.mp3", self.mp3_bytes(title="M", artist="A", album="B", cover=red)),
+                           ("c.flac", flac.read_bytes())):
+            up = self.pend(name, data)
+            self.assertTrue(up["hasCover"], name)
+            r = self.client.delete(f"/api/uploads/{up['id']}/cover", headers=WEB)
+            self.assertFalse(r.json()["hasCover"], name)
+            self.assertEqual(self.client.get(f"/api/uploads/{up['id']}/cover").status_code, 404)
+            self.assertEqual(self.uploader.delete(f"/api/uploads/{up['id']}/cover", headers=WEB).status_code, 403)
+            final = self.accept(up).json()["finalPath"]
+            self.assertIsNone(tags.extract_cover(self.music / final), name)
+
+    def test_rename_template(self):
+        cases = [({"track": "", "disc": ""}, "A/B/Song.mp3"),
+                 ({"track": 7, "disc": 2}, "A/B/2-07 Song.mp3"),
+                 ({"track": 7, "albumartist": "Various: Artists"}, "Various_ Artists/B/07 Song.mp3")]
+        for extra, want in cases:
+            up = self.pend("x.mp3", title="Song", artist="A", album="B")
+            self.assertEqual(self.accept(up, tags=dict(up["tags"], **extra)).json()["finalPath"], want)
+
+    def test_guess_from_name(self):
+        g = uploads.guess_from_name
+        self.assertEqual(g("03 - Artist - Title"), {"track": 3, "artist": "Artist", "title": "Title"})
+        self.assertEqual(g("50 Cent - In Da Club (Official Music Video)"), {"artist": "50 Cent", "title": "In Da Club"})
+        self.assertEqual(g("Artist \u2013 Title [320kbps] (1984)"), {"artist": "Artist", "title": "Title", "year": 1984})
+        self.assertEqual(g("Artist - Album - 04 - Title"),
+                         {"artist": "Artist", "album": "Album", "track": 4, "title": "Title"})
+        for name, track in (("10 Title", 10), ("12 Song Name", 12), ("100 - Title", 100), ("7. Title", 7)):
+            self.assertEqual(g(name)["track"], track, name)
+        self.assertEqual(g("Artist_-_Title (Live)"), {"artist": "Artist", "title": "Title (Live)"})
+        self.assertEqual(g("Artist-Title"), {"title": "Artist-Title"})
+        self.assertEqual(g("Artist-Title", loose=True), {"artist": "Artist", "title": "Title"})
+        self.assertEqual(self.pend("Artist-Title.mp3")["nameGuess"], {"artist": "Artist", "title": "Title"})
+
+    def test_online_match(self):
+        album = {"title": "Studio", "status": "Official", "date": "1975-11-21",
+                 "release-group": {"primary-type": "Album"}, "media": [{"track": [{"number": "11"}]}]}
+        hits = {"title": "Hits", "status": "Official", "date": "1970", "artist-credit": [{"name": "Various Artists"}],
+                "release-group": {"primary-type": "Album", "secondary-types": ["Compilation"]}}
+        credit = [{"name": "Queen"}]
+        reply = {"recordings": [
+            {"score": 90, "title": "Song", "artist-credit": credit, "length": 200000, "releases": [hits]},
+            {"score": 100, "title": "Song", "artist-credit": credit, "length": 500000},
+            {"score": 100, "title": "Song", "artist-credit": credit, "length": 3000, "disambiguation": "live",
+             "releases": [dict(album, title="Concert")]},
+            {"score": 100, "title": "Song", "artist-credit": credit, "length": 3000, "releases": [hits, album],
+             "first-release-date": "1974-01-01"}]}
+        up = self.pend(title="Song", artist="Queen")
+        url = f"/api/uploads/{up['id']}/lookup"
+        sent = []
+
+        def fake(request, timeout):
+            sent.append(request)
+            return io.BytesIO(json.dumps(reply).encode())
+
+        with mock.patch.object(online, "urlopen", fake), mock.patch.object(online.time, "sleep"):
+            r = self.client.post(url, json={"artist": 'AC"DC', "title": "Song"}, headers=WEB)
+        found = r.json()["matches"]
+        # best score first, then the length closest to the 3 s upload; the studio album beats the compilation
+        self.assertEqual(found[0], {"title": "Song", "artist": "Queen", "albumartist": "", "album": "Studio",
+                                    "year": 1974, "track": 11, "duration": 3, "score": 100, "note": ""})
+        self.assertEqual([m["album"] for m in found], ["Studio", "Concert", "", "Hits"])
+        self.assertEqual(found[3]["albumartist"], "Various Artists")
+        query = parse_qs(urlparse(sent[0].full_url).query)["query"][0]
+        self.assertEqual(query, 'recording:"Song" AND artist:"AC\\"DC"')
+        self.assertIn("github.com/NoSwear32/Zvuk", sent[0].get_header("User-agent"))
+        self.assertEqual(self.client.post(url, json={"title": " "}, headers=WEB).status_code, 400)
+        self.assertEqual(self.uploader.post(url, json={"title": "Song"}, headers=WEB).status_code, 403)
+        wait = mock.patch.object(online.time, "sleep")
+        wait.start()
+        self.addCleanup(wait.stop)
+        with mock.patch.object(online, "urlopen", side_effect=OSError("offline")):
+            self.assertEqual(self.client.post(url, json={"title": "Song"}, headers=WEB).status_code, 502)
+        busy = HTTPError(online.URL, 503, "busy", {}, None)  # retried, then it answers
+        with mock.patch.object(online, "urlopen", side_effect=[busy, io.BytesIO(b'{"recordings": []}')]):
+            self.assertEqual(self.client.post(url, json={"title": "Song"}, headers=WEB).json(), {"matches": []})
 
     def test_reject_and_withdraw(self):
         up = self.put(self.uploader, "song.mp3", self.mp3_bytes(title="X", artist="Y", album="Z")).json()["uploads"][0]
