@@ -390,12 +390,7 @@ code, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-
   .rail-pill { flex-direction: row; padding: 6px; }
   .rail .sep { width: 1px; height: 26px; }
   .view { padding: 16px 14px 40px; }
-  .player { grid-template-columns: 1fr auto; grid-template-rows: auto auto; gap: 6px 10px; padding: 8px 12px; }
-  .np { grid-column: 1; grid-row: 1; }
-  .np .cover { width: 48px; }
-  .extras { grid-column: 2; grid-row: 1; }
   .extras input[type=range], .extras .vol { display: none; }
-  .controls { grid-column: 1 / -1; grid-row: 2; }
   .hero .cover { width: 160px; }
   .songs .c-album, .songs .c-extra, .songs th.c-album, .songs th.c-extra { display: none; }
   .songs .c-cover { display: none; }
@@ -651,6 +646,7 @@ body.is-playing .np-tile::before { opacity: .8; animation: glow-shift 14s ease-i
 .np-tile .cover { position: relative; z-index: 1; width: 58px; flex: none; }
 .np { gap: 14px; }
 .np .t { font-size: 15px; font-weight: 700; }
+.np .t.scrolls { text-overflow: clip; } .np .t.scrolls span { display: inline-block; }
 .np .a, .np .a a { color: var(--lav-2); }
 
 .player .icon-btn { color: var(--lav); border-radius: 14px; transition: color var(--t-color), background-color var(--t-color), box-shadow var(--t-color), opacity var(--t-color), filter var(--t-color); }
@@ -685,26 +681,42 @@ body.is-playing .controls .icon-btn.big { animation: play-breathe 2.6s ease-in-o
 .extras { gap: 8px; }
 .extras input[type=range] { width: 130px; }
 
-@media (max-width: 900px) {
-  :root { --player: 176px; }
-  .player { margin: 2px 8px 10px; padding: 10px 14px; border-radius: 26px; grid-template-columns: minmax(0, 1fr) auto; grid-template-rows: auto auto; gap: 6px 10px; }
+/* small and portrait screens: no box, everything centred, sizes follow the screen width */
+@media (max-width: 900px), (orientation: portrait) {
+  :root { --btn: clamp(32px, 9.5vw, 44px); --player: calc(max(var(--btn), 40px) + 94px); }
+  .player { margin: 0; padding: 4px 10px 8px; border: 0; border-radius: 0; background: linear-gradient(180deg, #1B1C28, #11121A); box-shadow: none;
+    grid-template-columns: 1fr minmax(0, max-content) max-content 1fr; grid-template-rows: auto auto; align-content: center; gap: 4px; }
+  .np { grid-area: 1 / 2; gap: clamp(6px, 2vw, 14px); }
+  .extras { grid-area: 1 / 3; gap: 0; }
+  .controls { grid-area: 2 / 1 / 3 / -1; justify-self: center; width: min(560px, 100%); }
+  .np-tile { display: none; }
+  .player { text-shadow: 0 1px 3px rgba(0, 0, 0, .9); } /* keeps text and times readable over the lines */
+  .np .icon-btn, .extras .icon-btn { width: var(--btn); height: var(--btn); }
+  .controls .btns { gap: clamp(6px, 3vw, 18px); }
   .controls .icon-btn { width: 40px; height: 40px; }
   .controls .icon-btn.big { width: 52px; height: 52px; }
-  .np-tile { width: 56px; height: 56px; border-radius: 15px; }
-  .np-tile .cover { width: 48px; }
-  .controls .btns { gap: 8px; }
-}
-@media (max-width: 900px) { /* the bar is taller here: slim swooshes hugging two corners, tapering out on their own */
-  .bar-art i { width: 150px; }
-  .bar-art i::before { height: 90px; }
-  .bar-art .tl::before { top: -14px; border-width: 7px 0 0 9px; } .bar-art .br::before { bottom: -14px; border-width: 0 9px 7px 0; }
-  .bar-art .tl.b::before { left: 10px; top: -3px; border-width: 2px 0 0 3px; } .bar-art .br.b::before { right: 10px; bottom: -3px; border-width: 0 3px 2px 0; } }
-@media (max-width: 600px) { /* phone: only the rounded corners, clear of the cover art and controls */
-  .bar-art i { width: 80px; }
-  .bar-art i::before { width: 52px; height: 52px; }
-  .bar-art .tl::before { top: 0; border-width: 4px 0 0 5px; } .bar-art .br::before { bottom: 0; border-width: 0 5px 4px 0; }
-  .bar-art .b { display: none; } } /* no room for the thin line without running into the art and the time */
-@media (min-width: 1100px) { .player { padding: 0 90px; } } /* the cover art starts past the lines */
+  /* the wide player's arcs, sized from this player's height so they sweep it the same way */
+  .bar-art { border-radius: 0; }
+  .bar-art i { width: clamp(150px, 40vw, 300px); }
+  .bar-art i::before { height: 275%; }
+  .bar-art .tl::before { top: -53%; } .bar-art .br::before { bottom: -53%; }
+  .bar-art .tl.b::before { top: -35%; } .bar-art .br.b::before { bottom: -35%; }
+  /* soften where the page scrolls under the player */
+  .player::before { content: ""; position: absolute; left: 0; right: 0; bottom: 100%; height: 20px; z-index: -1; pointer-events: none; background: linear-gradient(transparent, #1B1C28); } }
+@media (max-width: 900px) and (min-width: 560px) and (max-height: 500px) { /* short and wide: one compact row */
+  :root { --btn: 32px; --player: 84px; }
+  .player { padding: 0 14px; grid-template-columns: minmax(0, 1fr) minmax(230px, 1.1fr) max-content; grid-template-rows: auto; }
+  .np { grid-area: 1 / 1; } .controls { grid-area: 1 / 2; } .extras { grid-area: 1 / 3; }
+  .controls .btns { gap: 2px; }
+  .controls .icon-btn { width: 36px; height: 36px; }
+  .controls .icon-btn.big { width: 52px; height: 52px; }
+  .progress { gap: 6px; } .progress span { width: 36px; } }
+@media (max-width: 600px), (max-width: 900px) and (max-height: 500px) { /* narrow or short: slimmer lines, controls sit inside them */
+  .player { padding-left: 22px; padding-right: 22px; }
+  .bar-art .tl::before { border-width: 9px 0 0 11px; } .bar-art .br::before { border-width: 0 11px 9px 0; }
+  .bar-art .tl.b::before { left: 13px; border-width: 3px 0 0 4px; } .bar-art .br.b::before { right: 13px; border-width: 0 4px 3px 0; } }
+@media (max-width: 600px) { :root { --btn: clamp(30px, 8.5vw, 44px); } }
+@media (min-width: 1100px) and (orientation: landscape) { .player { padding: 0 90px; } } /* the cover art starts past the lines */
 @media (prefers-reduced-motion: reduce) {
   body.is-playing .np-tile::before, body.is-playing .controls .icon-btn.big { animation: none; }
 }

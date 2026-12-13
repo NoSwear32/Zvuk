@@ -280,6 +280,23 @@ function topbar() {
 }
 
 // ---------------------------------------------------------------- player bar
+// Small player: a title too long to fit waits 3 s, scrolls until its end shows, holds 2 s, snaps back.
+function scrollTitle(t) {
+  const text = t.firstElementChild;
+  text.getAnimations().forEach((a) => a.cancel());
+  t.classList.remove('scrolls');
+  const over = text.offsetWidth - t.clientWidth;
+  if (over <= 1 || !matchMedia('(max-width: 900px), (orientation: portrait)').matches
+    || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+  t.classList.add('scrolls');
+  const move = (over / 30) * 1000; // 30 px a second
+  const duration = 3000 + move + 2000;
+  const end = `translateX(${-over}px)`;
+  text.animate([{ transform: 'none' }, { transform: 'none', offset: 3000 / duration },
+    { transform: end, offset: (3000 + move) / duration }, { transform: end }], { duration, iterations: Infinity });
+}
+const titleWatch = new ResizeObserver(([e]) => scrollTitle(e.target));
+
 function playerBar(p) {
   const np = h('div', { class: 'np' });
   const playBtn = h('button', { class: 'icon-btn big', type: 'button', 'aria-label': 'Play', onclick: () => p.toggle() }, icon('play'));
@@ -308,10 +325,12 @@ function playerBar(p) {
     }
     np.replaceChildren(h('div', { class: 'np-tile' }, cover(s.coverArt, 120)), // the glow behind the disc is drawn by .np-tile
       h('div', { class: 'txt' },
-        h('div', { class: 't ellipsis' }, s.albumId ? link(albumHref(s.albumId), s.title) : s.title),
+        h('div', { class: 't ellipsis' }, h('span', {}, s.albumId ? link(albumHref(s.albumId), s.title) : s.title)),
         h('div', { class: 'a ellipsis' }, s.artistId ? link(artistHref(s.artistId), s.artist) : s.artist)),
       starButton(s, 'song'),
       iconBtn('more', 'More', (e) => songMenu(e, s), 'sm'));
+    titleWatch.disconnect();
+    titleWatch.observe(np.querySelector('.t')); // also fires once it has been laid out
   };
   const paintState = () => {
     const playing = p.playing;
