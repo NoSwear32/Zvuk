@@ -603,14 +603,25 @@ svg.i.swap { animation: icon-swap .3s cubic-bezier(.23, 1, .32, 1) both; }
   box-shadow: 0 10px 26px -6px rgba(64, 224, 208, .28), 0 12px 30px -8px rgba(232, 60, 255, .42), inset 0 1px 0 rgba(255, 255, 255, .06); }
 /* corner lines, drawn with borders on big ellipses: they keep their thickness at any width and are clipped by the pill */
 .bar-art { position: absolute; inset: 0; border-radius: inherit; overflow: hidden; pointer-events: none; z-index: -1; }
-.bar-art i { position: absolute; top: 0; bottom: 0; width: clamp(200px, 26%, 520px); overflow: hidden; }
+.bar-art i { position: absolute; top: 0; bottom: 0; width: clamp(200px, 26%, 280px); overflow: hidden; }
 .bar-art i::before { content: ""; position: absolute; box-sizing: border-box; width: 200%; height: 270px; border-radius: 50%; border: 0 solid transparent; }
-.bar-art .tl { left: 0; }
-.bar-art .br { right: 0; }
-.bar-art .tl::before { left: 0; top: -30px; border-width: 12px 0 0 16px; border-top-color: var(--accent); border-left-color: var(--accent); }
-.bar-art .br::before { right: 0; bottom: -30px; border-width: 0 16px 12px 0; border-bottom-color: var(--accent); border-right-color: var(--accent); }
-.bar-art .tl.b::before { left: 16px; top: -12px; border-width: 4px 0 0 5px; border-top-color: var(--hot); border-left-color: var(--hot); }
-.bar-art .br.b::before { right: 16px; bottom: -12px; border-width: 0 5px 4px 0; border-bottom-color: var(--hot); border-right-color: var(--hot); }
+/* each box fades out toward the middle, so a grown line or its glow never ends on a hard edge */
+.bar-art .tl { left: 0; mask-image: linear-gradient(to right, #000 65%, transparent); }
+.bar-art .br { right: 0; mask-image: linear-gradient(to left, #000 65%, transparent); }
+.bar-art .tl::before { left: 0; top: -52px; border-width: 12px 0 0 16px; border-top-color: var(--accent); border-left-color: var(--accent); }
+.bar-art .br::before { right: 0; bottom: -52px; border-width: 0 16px 12px 0; border-bottom-color: var(--accent); border-right-color: var(--accent); }
+.bar-art .tl.b::before { left: 16px; top: -34px; border-width: 4px 0 0 5px; border-top-color: var(--hot); border-left-color: var(--hot); }
+.bar-art .br.b::before { right: 16px; bottom: -34px; border-width: 0 5px 4px 0; border-bottom-color: var(--hot); border-right-color: var(--hot); }
+/* every 15 s the lines swell gently out of their corners and settle; they never leave the bar, the thin ones trail */
+.bar-art i::before { transform-origin: 0 0; animation: line-swell 15s ease-in-out infinite; }
+.bar-art .br::before { transform-origin: 100% 100%; }
+.bar-art i::before { --line: var(--accent); }
+.bar-art .b::before { --line: var(--hot); animation-delay: .25s; }
+@keyframes line-swell {
+  0%, 82%, 100% { scale: 1; filter: brightness(1) drop-shadow(0 0 0 transparent); }
+  91% { scale: 1.22 1.35; filter: brightness(1.25) drop-shadow(0 0 7px var(--line)); }
+}
+@media (prefers-reduced-motion: reduce) { .bar-art i::before { animation: none; } }
 
 /* the disc sits in a dark tile; a glow behind it drifts between teal and purple while music plays */
 .np-tile { position: relative; flex: none; width: 66px; height: 66px; display: grid; place-items: center; border-radius: 18px; background: var(--tile);
@@ -640,7 +651,7 @@ body.is-playing .np-tile::before { opacity: .8; animation: glow-shift 14s ease-i
 .controls .icon-btn svg.i { width: 26px; height: 26px; }
 .controls .icon-btn[aria-label="Previous"], .controls .icon-btn[aria-label="Next"] { color: var(--hot); }
 .controls .icon-btn[aria-label="Previous"]:hover, .controls .icon-btn[aria-label="Next"]:hover { color: var(--purple-3); }
-.controls .icon-btn.big { width: 58px; height: 58px; border-radius: 50%; background: var(--accent); color: #0C0D12; opacity: 1;
+.controls .icon-btn.big { width: 52px; height: 52px; border-radius: 50%; background: var(--accent); color: #0C0D12; opacity: 1;
   box-shadow: 0 0 0 3px #0C0D12, 0 0 22px rgba(64, 224, 208, .55); }
 .controls .icon-btn.big:is(:hover, :focus-visible):not(:disabled) { background: var(--accent-2); transform: none; box-shadow: 0 0 0 3px #0C0D12, 0 0 30px rgba(64, 224, 208, .8); }
 .controls .icon-btn.big svg.i { width: 30px; height: 30px; }
@@ -674,10 +685,17 @@ body.is-playing .controls .icon-btn.big { animation: play-breathe 2.6s ease-in-o
   .np-tile .cover { width: 48px; }
   .controls .btns { gap: 8px; }
 }
-@media (max-width: 900px) { /* the bar is taller here: keep the lines to a small accent in each corner */
-  .bar-art i { width: 96px; height: 50px; }
-  .bar-art .tl { top: 0; bottom: auto; } .bar-art .br { bottom: 0; top: auto; }
-  .bar-art i::before { height: 200px; } }
+@media (max-width: 900px) { /* the bar is taller here: slim swooshes hugging two corners, tapering out on their own */
+  .bar-art i { width: 150px; }
+  .bar-art i::before { height: 90px; }
+  .bar-art .tl::before { top: -14px; border-width: 7px 0 0 9px; } .bar-art .br::before { bottom: -14px; border-width: 0 9px 7px 0; }
+  .bar-art .tl.b::before { left: 10px; top: -3px; border-width: 2px 0 0 3px; } .bar-art .br.b::before { right: 10px; bottom: -3px; border-width: 0 3px 2px 0; } }
+@media (max-width: 600px) { /* phone: only the rounded corners, clear of the cover art and controls */
+  .bar-art i { width: 80px; }
+  .bar-art i::before { width: 52px; height: 52px; }
+  .bar-art .tl::before { top: 0; border-width: 4px 0 0 5px; } .bar-art .br::before { bottom: 0; border-width: 0 5px 4px 0; }
+  .bar-art .b { display: none; } } /* no room for the thin line without running into the art and the time */
+@media (min-width: 1100px) { .player { padding: 0 90px; } } /* the cover art starts past the lines */
 @media (prefers-reduced-motion: reduce) {
   body.is-playing .np-tile::before, body.is-playing .controls .icon-btn.big { animation: none; }
 }
