@@ -1,6 +1,7 @@
 """JSON API under /api for the web player: login, account, admin pages, uploads and listening stats."""
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from urllib.parse import urlparse
@@ -13,7 +14,7 @@ from . import auth, config, covers, db, library, media, uploads
 from .config import VERSION
 from .scanner import scanner
 from .subsonic import client_ip
-from .tags import CONTENT_TYPES
+from .tags import CONTENT_TYPES, split_genres
 from .util import index_letter, iso, now, parse_bool
 
 router = APIRouter(prefix="/api")
@@ -351,6 +352,29 @@ async def library_scan(request: Request, user=Depends(admin_user)):
     data = await _json(request)
     scanner.request(full=parse_bool(data.get("full")))
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- editing library songs
+@router.patch("/tracks/{track_id}")
+async def edit_track(track_id: str, request: Request, user=Depends(admin_user)):
+    data = await _json(request)
+
+    def work():
+        values = uploads.clean_tags(data.get("tags") or {})
+        missing = [k for k in uploads.REQUIRED if not values[k]]
+        if missing:
+            raise HTTPException(400, f"Please fill in: {', '.join(missing)}")
+        con = db.get()
+        row = con.execute("SELECT path FROM tracks WHERE id=?", (track_id,)).fetchone()
+        if not row or not (config.cfg.music_dir / row["path"]).is_file():
+            raise HTTPException(404, "Song not found")
+        values["genres"] = split_genres(values.pop("genre"))
+        for key in ("track", "disc", "year"):
+            values[key] = values[key] or 0
+        con.execute("INSERT OR REPLACE INTO track_edits(path, data) VALUES (?,?)", (row["path"], json.dumps(values)))
+        scanner.apply_edit(row["path"])
+        return library.songs(con, user["id"], "t.id=?", (track_id,))[0]
+    return await run_in_threadpool(work)
 
 
 # ---------------------------------------------------------------- uploads

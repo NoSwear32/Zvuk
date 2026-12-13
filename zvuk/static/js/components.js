@@ -1,6 +1,7 @@
 // Reusable pieces: song tables, album/artist cards, star and rating controls, song menus.
 import { sub, list, downloadUrl } from './api.js';
 import { h, icon, iconBtn, swapIcon, cover, fmtTime, toast, showError, showMenu, dialog, plural } from './ui.js';
+import { editSong } from './tagform.js';
 
 // Shared app state (filled in by main.js).
 export const app = { player: null, me: null, playlistsChanged: () => {} };
@@ -127,6 +128,7 @@ export function songMenu(ev, song, extra = []) {
     { label: 'Play next', icon: 'playNext', action: () => p.playNext([song]) },
     { label: 'Add to queue', icon: 'queue', action: () => p.enqueue([song]) },
     { label: 'Add to playlist…', icon: 'add', action: () => addToPlaylist([song]) },
+    app.me.isAdmin ? { label: 'Edit…', icon: 'edit', action: () => editSong(song) } : null,
     'sep',
     song.albumId ? { label: 'Go to album', icon: 'album', action: () => { location.hash = albumHref(song.albumId); } } : null,
     song.artistId ? { label: 'Go to artist', icon: 'artist', action: () => { location.hash = artistHref(song.artistId); } } : null,

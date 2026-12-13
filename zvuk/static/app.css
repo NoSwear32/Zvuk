@@ -286,7 +286,7 @@ input[type=range]:hover::-moz-range-progress { background: var(--accent); }
 .lyrics .ln.on { color: var(--text); font-weight: 600; }
 
 /* ---------------------------------------------------------------- menus, dialogs, toasts */
-.menu { position: fixed; z-index: 100; min-width: 220px; max-width: 300px; background: var(--bg-3); border: 1px solid var(--line);
+.menu { position: fixed; max-height: calc(100vh - 16px); overflow-y: auto; z-index: 100; min-width: 220px; max-width: 300px; background: var(--bg-3); border: 1px solid var(--line);
   border-radius: 10px; padding: 6px; box-shadow: 0 16px 40px rgba(0,0,0,.5); }
 .menu button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 0; background: none;
   border-radius: 6px; cursor: pointer; text-align: left; }
@@ -359,6 +359,9 @@ input[type=range]:hover::-moz-range-progress { background: var(--accent); }
 .review-fields .w2 { grid-column: span 2; }
 .review-match { display: grid; gap: 8px; margin-top: 8px; max-width: 420px; }
 .review-match:empty { display: none; }
+.with-btn { display: flex; gap: 6px; align-items: center; }
+.with-btn .input { flex: 1; min-width: 0; }
+.with-btn .btn { height: 36px; }
 .review-online { display: grid; gap: 6px; margin-top: 8px; justify-items: start; }
 .review-online:empty { display: none; }
 .review-online .btn { height: auto; min-height: 30px; padding-block: 5px; text-align: left; white-space: normal; }

@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import shutil
+import subprocess
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -805,6 +806,63 @@ class UploadTests(Base):
         busy = HTTPError(online.URL, 503, "busy", {}, None)  # retried, then it answers
         with mock.patch.object(online, "urlopen", side_effect=[busy, io.BytesIO(b'{"recordings": []}')]):
             self.assertEqual(self.client.post(url, json={"title": "Song"}, headers=WEB).json(), {"matches": []})
+
+    def test_title_is_not_the_file_name(self):
+        cases = [  # (file name, tags, expected title)
+            ("Queen_Bohemian_Rhapsody.mp3", {"title": "Queen_Bohemian_Rhapsody"}, "Queen Bohemian Rhapsody"),
+            ("x1.mp3", {"title": "Dino Merlin - Nova (Official Video) 320kbps", "artist": "Dino Merlin"}, "Nova"),
+            ("x2.mp3", {"title": "Nova [dQw4w9WgXcQ]"}, "Nova"),
+            ("y2mate.com - Artist - Song HQ.mp3", {}, "Song"),
+            ("Dino Merlin-Nova.mp3", {}, "Nova"),  # the library knows this artist
+            ("Anti-Hero.mp3", {}, "Anti-Hero"),  # and not this one
+            ("x3.mp3", {"title": "Anti-Hero [Remastered]", "artist": "Anti"}, "Anti-Hero [Remastered]"),
+        ]
+        for name, tags_, want in cases:
+            up = self.pend(name, **tags_)
+            self.assertEqual(up["tags"]["title"], want, name)
+            self.client.post(f"/api/uploads/{up['id']}/reject", json={}, headers=WEB)
+            self.login(self.uploader, "ana", "password1")
+
+    def test_waiting_upload_can_still_be_cleaned(self):
+        up = self.pend("Queen - Under Pressure.mp3", title="Fine", artist="Queen")
+        self.assertFalse(up["staleTitle"])
+        url = f"/api/uploads/{up['id']}"
+        for old in ("Queen - Under Pressure", "Queen - Under Pressure (Official Video)"):
+            r = self.client.patch(url, json={"tags": dict(up["tags"], title=old)}, headers=WEB).json()
+            self.assertEqual((r["staleTitle"], r["nameGuess"]["title"]), (True, "Under Pressure"), old)
+
+    def test_adjust_title_case(self):
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not installed")
+        js = (Path(__file__).parent.parent / "zvuk" / "static" / "js" / "titlecase.js").read_text(encoding="utf-8")
+        cases = {"the end of the world": "The End of the World", "DER HIMMEL UND DIE ERDE": "Der Himmel und Die Erde",
+                 "ti si mi u krvi": "Ti Si Mi u Krvi", "ti i ja": "Ti i Ja", "should i stay": "Should I Stay",
+                 "turn it on": "Turn It On", "song (the remix) - of love": "Song (The Remix) - Of Love",
+                 "back in black AC/DC": "Back in Black AC/DC", "  la vie en  rose ": "La Vie en Rose"}
+        script = js + f"\nconsole.log(JSON.stringify({json.dumps(list(cases))}.map(titleCase)));"
+        out = subprocess.run([node, "--input-type=module"], input=script, capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(out.stdout), list(cases.values()))
+
+    def test_edit_library_song(self):
+        song = self.sub("search3", query="ruza")["searchResult3"]["song"][0]
+        original = (self.music / song["path"]).read_bytes()
+        self.login()
+        url = f"/api/tracks/{song['id']}"
+        new = {"title": "Ruža Nova", "artist": "Dino Merlin", "albumartist": "", "album": "Single", "track": "",
+               "year": "2020", "genre": "Pop; Folk"}
+        self.assertEqual(self.uploader.patch(url, json={"tags": new}, headers=WEB).status_code, 403)
+        self.assertEqual(self.client.patch(url, json={"tags": dict(new, album=" ")}, headers=WEB).status_code, 400)
+        self.assertEqual(self.client.patch("/api/tracks/tr-none", json={"tags": new}, headers=WEB).status_code, 404)
+        r = self.client.patch(url, json={"tags": new}, headers=WEB)
+        self.assertEqual(r.status_code, 200, r.text)
+        self.assertEqual((r.json()["title"], r.json()["album"], r.json()["year"]), ("Ruža Nova", "Single", 2020))
+        scanner.run(full=True)  # the edit survives a rescan, and the file is not touched
+        found = self.sub("search3", query="nova")["searchResult3"]
+        self.assertEqual((found["song"][0]["id"], found["song"][0]["album"]), (song["id"], "Single"))
+        self.assertEqual([g["name"] for g in found["song"][0]["genres"]], ["Pop", "Folk"])
+        self.assertEqual((self.music / song["path"]).read_bytes(), original)
+        self.assertIn("Single", [a["name"] for a in uploads.artist_matches("Dino Merlin")[0]["albums"]])
 
     def test_reject_and_withdraw(self):
         up = self.put(self.uploader, "song.mp3", self.mp3_bytes(title="X", artist="Y", album="Z")).json()["uploads"][0]

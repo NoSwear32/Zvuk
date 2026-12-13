@@ -61,6 +61,12 @@ CREATE TABLE IF NOT EXISTS track_sources (
     added_by TEXT NOT NULL
 );
 
+-- The admin's corrections to library songs. They replace the file's tags in Zvuk; the file is not changed.
+CREATE TABLE IF NOT EXISTS track_edits (
+    path TEXT PRIMARY KEY,
+    data TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

@@ -1,6 +1,7 @@
 """Walks the music folder, reads tags of new/changed files and rebuilds artists, albums and folders."""
 from __future__ import annotations
 
+import json
 import logging
 import os
 import re
@@ -71,6 +72,7 @@ class Scanner:
         self.last_scan: int | None = None
         self.last_error: str | None = None
         self.last_summary: dict = {}
+        self._edits: dict[str, dict] = {}
 
     # ------------------------------------------------------------ background thread
     def start(self) -> None:
@@ -126,6 +128,7 @@ class Scanner:
             raise RuntimeError(f"Music folder {root} does not exist or is not mounted")
         con = db.new_connection()
         try:
+            self._load_edits(con)
             existing = {r["path"]: (r["mtime"], r["size"]) for r in con.execute("SELECT path, mtime, size FROM tracks")}
             seen: set[str] = set()
             dir_images: dict[str, str] = {}
@@ -207,6 +210,27 @@ class Scanner:
         finally:
             con.close()
 
+    def _load_edits(self, con) -> None:
+        self._edits = {r["path"]: json.loads(r["data"]) for r in con.execute("SELECT path, data FROM track_edits")}
+
+    def apply_edit(self, rel: str) -> None:
+        """Re-list one song after the admin edited it (waits for a running scan)."""
+        with self._lock:
+            con = db.new_connection()
+            try:
+                self._load_edits(con)
+                full_path = os.path.join(str(config.cfg.music_dir), rel)
+                name = rel.rsplit("/", 1)[-1]
+                row, _ = self._track_row(full_path, rel, _parent(rel), name, name.rsplit(".", 1)[-1].lower(),
+                                         os.stat(full_path), now())
+                self._flush(con, [row])
+                covers = {r["path"]: r["cover_path"].rsplit("/", 1)[-1]
+                          for r in con.execute("SELECT path, cover_path FROM dirs WHERE cover_path IS NOT NULL")}
+                with db.transaction(con):
+                    self._rebuild(con, covers)
+            finally:
+                con.close()
+
     def _flush(self, con, batch: list[tuple]) -> None:
         if not batch:
             return
@@ -224,6 +248,7 @@ class Scanner:
             t = {"title": "", "artist": "", "albumartist": "", "album": "", "track": 0, "disc": 0, "year": 0,
                  "genres": [], "compilation": False, "lyrics": "", "duration": 0, "bitrate": 0, "samplerate": 0,
                  "channels": 0, "bitdepth": 0, "codec": "", "has_cover": False}
+        t = {**t, **self._edits.get(rel, {})}
         stem = name.rsplit(".", 1)[0]
         title = t["title"] or _LEADING_NUMBER.sub("", stem) or stem
         artist = t["artist"] or UNKNOWN_ARTIST

@@ -80,11 +80,34 @@ _JUNK = re.compile(r"[\(\[]\s*(?:official[^)\]]*|(?:music |lyrics? )?video|lyric
 _YEAR = re.compile(r"[\(\[]\s*((?:19|20)\d\d)\s*[\)\]]")
 
 
+# what download sites and video rippers leave behind in names
+_SITE = re.compile(r"[\(\[]?\s*\b(?:www\.)?[\w-]+\.(?:com|net|cc|org|to|io)\b\s*[\)\]]?", re.IGNORECASE)
+_VIDEO_ID = re.compile(r"\s*\[(?=[\w-]{11}\])[\w-][^\]\s]*?[A-Z0-9_][^\]]*\]\s*$")
+_LEFTOVER = re.compile(r"(?:\.(?:mp3|flac|m4a|ogg|oga|opus|wav)|(?:\s+(?:HD|HQ|\d{2,3}\s*kbps))+)\s*$", re.IGNORECASE)
+_DASH = r"\s+[-\u2013\u2014]\s+"
+
+
+def _strip_junk(text: str) -> str:
+    s = _VIDEO_ID.sub("", text)
+    s = _SITE.sub(" ", _JUNK.sub(" ", s.replace("_", " ")))
+    s = _LEFTOVER.sub("", " ".join(s.split()))
+    return s.strip(" -\u2013\u2014")
+
+
+def clean_title(title: str, artist: str = "") -> str:
+    """The song's name without rippers' junk and without the artist repeated in front or behind."""
+    s = _strip_junk(title)
+    if artist:
+        name = re.escape(artist)
+        s = re.sub(rf"^(?:\d{{1,3}}\s*[-._)]\s*)?{name}{_DASH}|{_DASH}{name}$", "", s, flags=re.IGNORECASE)
+    return s or title
+
+
 def guess_from_name(stem: str, loose: bool = False) -> dict:
     """'03 - Artist - Title' -> {'track': 3, 'artist': 'Artist', 'title': 'Title'}
     `loose` (the admin asked for a guess) also splits 'Artist-Title' without spaces."""
     out: dict = {}
-    s = _JUNK.sub(" ", stem.replace("_", " "))
+    s = _strip_junk(stem)
     m = _YEAR.search(s)
     if m:
         out["year"] = int(m.group(1))
@@ -128,10 +151,23 @@ def register_audio(path: Path, original_name: str, user, batch_id: str) -> dict:
         "year": info["year"] or "", "genre": "; ".join(info["genres"]),
     }
     guessed = []
-    for key, val in guess_from_name(original_name.rsplit(".", 1)[0]).items():
+    stem = original_name.rsplit(".", 1)[0]
+    tag_title = values["title"]
+    if _strip_junk(tag_title).casefold() == _strip_junk(stem).casefold():
+        values["title"] = ""  # the tag only repeats the file name, so read the name properly
+    for key, val in guess_from_name(stem).items():
         if not values.get(key):
             values[key] = val
             guessed.append(key)
+    # 'Artist-Title' without spaces is only split when the library knows that artist
+    left, _, right = values["title"].partition("-")
+    if not values["artist"] and right.strip() and db.get().execute(
+            "SELECT 1 FROM artists WHERE id=?", (artist_id_for(left),)).fetchone():
+        values["artist"], values["title"] = left.strip(), right.strip()
+        guessed.append("artist")
+    values["title"] = clean_title(values["title"], values["artist"])
+    if values["title"] != tag_title and "title" not in guessed:
+        guessed.append("title")
     upload_id = uuid.uuid4().hex
     stored = f"{upload_id}.{ext}"
     shutil.move(str(path), pending_dir() / stored)
@@ -252,7 +288,16 @@ def to_dict(r) -> dict:
         d["duplicates"] = duplicates(values)
         d["userId"] = r["user_id"]
         d["artistMatches"] = artist_matches(values.get("artist", ""))
-        d["nameGuess"] = guess_from_name(r["original_name"].rsplit(".", 1)[0], loose=True)
+        stem = r["original_name"].rsplit(".", 1)[0]
+        d["nameGuess"] = guess = guess_from_name(stem, loose=True)
+        current = values.get("title", "")
+        if current and "title" not in d["guessed"]:  # queued before titles were cleaned on upload, or a junk tag
+            if _strip_junk(current).casefold() == _strip_junk(stem).casefold():
+                current_clean = guess_from_name(stem).get("title", current)
+            else:
+                current_clean = current
+            guess["title"] = clean_title(current_clean, values.get("artist", ""))
+            d["staleTitle"] = guess["title"] != current
     elif r["status"] == "approved" and r["final_path"]:
         t = db.get().execute("SELECT album_id FROM tracks WHERE path=?", (r["final_path"],)).fetchone()
         d["albumId"] = t["album_id"] if t else None  # null until the scan has picked the file up
@@ -393,6 +438,7 @@ def approve(upload_id: str, reviewer: str, values: dict | None = None, requester
         raise UploadError(f"Could not approve: {exc}", 500)
     final = dest.relative_to(music).as_posix()
     con = db.get()
+    con.execute("DELETE FROM track_edits WHERE path=?", (final,))  # left over from a deleted file
     con.execute("UPDATE uploads SET status='approved', tags=?, final_path=?, reviewed_at=?, reviewed_by=? "
                 "WHERE id=?", (json.dumps(current), final, now(), reviewer, upload_id))
     if added_by:

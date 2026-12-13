@@ -35,6 +35,16 @@ TAG_FIELDS = ("title", "artist", "albumartist", "album", "track", "disc", "year"
 _GENRE_SPLIT = re.compile(r"\s*[;/]\s*")
 
 
+def split_genres(text: str) -> list[str]:
+    """'Pop; Folk' -> ['Pop', 'Folk'], without repeats."""
+    out: list[str] = []
+    for part in _GENRE_SPLIT.split(text):
+        part = part.strip()
+        if part and part.lower() not in (x.lower() for x in out):
+            out.append(part)
+    return out
+
+
 # ---------------------------------------------------------------- reading
 def _text(v) -> str:
     if v is None:
@@ -145,12 +155,7 @@ def read(path: str | Path) -> dict:
             genres.extend(fr.genres)  # decodes ID3v1 numeric genres like "(17)"
     else:
         genres = vals("genre")
-    split: list[str] = []
-    for g in genres:
-        for part in _GENRE_SPLIT.split(g):
-            part = part.strip()
-            if part and part.lower() not in (x.lower() for x in split):
-                split.append(part)
+    split = split_genres(";".join(genres))
 
     lyrics = ""
     if kind == "id3":

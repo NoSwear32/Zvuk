@@ -5,13 +5,9 @@ import {
   secretBox, statusBadge, STATUS,
 } from './ui.js';
 import { app, empty } from './components.js';
+import { FIELDS, tagForm } from './tagform.js';
 
 const AUDIO_ACCEPT = '.mp3,.flac,.m4a,.ogg,.oga,.opus,.wav,.zip';
-const FIELDS = [
-  ['title', 'Title', 'w2'], ['artist', 'Artist', ''], ['albumartist', 'Album artist', ''],
-  ['album', 'Album', 'w2'], ['track', 'Track #', ''], ['disc', 'Disc #', ''], ['year', 'Year', ''], ['genre', 'Genre', ''],
-];
-
 function randomId() {
   const b = new Uint8Array(12);
   crypto.getRandomValues(b);
@@ -126,7 +122,6 @@ export async function review(_p, q) {
   };
 
   function makeCard(u) {
-    const inputs = {};
     const fields = h('div', { class: 'review-fields' });
     const saveState = h('span', { class: 'faint' });
     const target = h('div', { class: 'review-target' });
@@ -140,14 +135,11 @@ export async function review(_p, q) {
     if (!known) requester.prepend(h('option', { value: '', text: `${u.user} (account deleted)` }));
     requester.value = known ? u.userId : '';
     const check = h('input', { type: 'checkbox', 'aria-label': 'Select', onchange: refreshBar });
-    for (const [key, label, cls] of FIELDS) {
-      const input = h('input', { class: 'input', value: u.tags[key] ?? '', maxlength: 300, inputmode: ['track', 'disc', 'year'].includes(key) ? 'numeric' : null });
-      inputs[key] = input;
-      const caption = h('span', { text: label + (['title', 'artist', 'album'].includes(key) ? ' *' : '') });
-      const field = h('label', { class: `field ${cls}` }, caption, input);
-      fields.append(field);
-      if (guessed.has(key)) markGuessed(field);
-    }
+    let found = u.artistMatches || [];
+    const form = tagForm(u.tags, { matches: () => found, changed: () => save() });
+    const { inputs } = form;
+    fields.append(...form.nodes);
+    for (const key of guessed) markGuessed(inputs[key].closest('.field'));
     fields.append(h('label', { class: 'field w2' }, 'Requested by', requester));
     function markGuessed(field) {
       if (field.classList.contains('guessed')) return;
@@ -155,29 +147,10 @@ export async function review(_p, q) {
       field.title = 'Guessed from the file name – please check';
       field.firstElementChild.textContent += ' (guessed)';
     }
-    const values = () => Object.fromEntries(Object.entries(inputs).map(([k, i]) => [k, i.value.trim()]));
-    const showMatches = (matches) => matchBox.replaceChildren(...matches.map((m) => {
-      const pick = h('select', { class: 'input' },
-        h('option', { value: '', text: m.albums.length ? 'Choose an album…' : 'No albums yet' }),
-        m.albums.map((a, i) => h('option', { value: i, text: a.year ? `${a.name} (${a.year})` : a.name })),
-        h('option', { value: 'new', text: 'New album…' }));
-      const same = (a, b) => a.trim().toLowerCase() === b.toLowerCase();
-      const current = m.albums.findIndex((a) => same(inputs.album.value, a.name) && same(inputs.albumartist.value || inputs.artist.value, a.albumArtist));
-      if (current >= 0) pick.value = current;
-      pick.addEventListener('change', () => {
-        if (pick.value === '') return;
-        const a = m.albums[pick.value]; // undefined for "New album…"
-        inputs.artist.value = m.name; // the library's spelling, so the folder and artist do not split
-        inputs.albumartist.value = a ? a.albumArtist : m.name;
-        inputs.album.value = a ? a.name : '';
-        if (a && a.year && !inputs.year.value) inputs.year.value = a.year;
-        if (!a) inputs.album.focus();
-        save();
-      });
-      return h('label', { class: 'field' }, `Already in Zvuk: ${m.name}`, pick);
-    }));
+    const values = form.read;
     const show = (data) => {
-      showMatches(data.artistMatches || []);
+      found = data.artistMatches || [];
+      matchBox.replaceChildren(...found.map((m) => h('div', { class: 'faint', text: `Already in Zvuk: ${m.name} – their albums are in the Album suggestions.` })));
       target.textContent = `→ ${data.target}`;
       dupBox.replaceChildren(...(data.duplicates && data.duplicates.length ? [h('div', { class: 'warnbox' }, icon('warning'),
         `Possibly already in the library: ${data.duplicates.map((d) => `${d.path} (${d.suffix}${d.bitrate ? `, ${d.bitrate} kbps` : ''})`).join(' · ')}`)] : []));
@@ -226,17 +199,17 @@ export async function review(_p, q) {
     });
 
     // the button fills empty and previously guessed fields only, never real tags
-    const guessBtn = ['title', 'artist', 'album'].some((k) => !u.tags[k]) || guessed.size
+    const guessBtn = ['title', 'artist', 'album'].some((k) => !u.tags[k]) || guessed.size || u.staleTitle
       ? h('button', {
         class: 'btn small', type: 'button',
         onclick: () => {
           let n = 0;
           for (const [k, v] of Object.entries(u.nameGuess || {})) {
-            if (inputs[k].value && !guessed.has(k)) continue;
+            if (inputs[k].value && !guessed.has(k) && !(k === 'title' && u.staleTitle)) continue;
             if (inputs[k].value === String(v)) continue;
             inputs[k].value = v;
             guessed.add(k);
-            markGuessed(inputs[k].parentElement);
+            markGuessed(inputs[k].closest('.field'));
             n += 1;
           }
           if (n) save(); else toast('The file name has nothing more to fill in');
