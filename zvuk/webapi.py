@@ -721,31 +721,89 @@ def dashboard(user=Depends(current_user)):
     return result
 
 
-# ---------------------------------------------------------------- browse pages (Albums, Artists)
-# sort -> (where, order). Every album sort keeps the same rows; the listed ones only filter what makes sense.
+# ---------------------------------------------------------------- sorted lists (Songs, Albums, Artists)
+# Sort keys are whitelisted here: request text never reaches the SQL. Missing values go last in both directions.
+def _order(expr: str, direction: str, tail: str) -> str:
+    if expr == "random()":
+        return expr
+    return f"{expr} IS NULL, {expr} {direction}, {tail}"
+
+
+def _direction(value: str, default: str) -> str:
+    value = value or default
+    if value not in ("asc", "desc"):
+        raise HTTPException(400, "Unknown direction")
+    return value
+
+
+SONG_SORTS = {  # key -> expression
+    "title": "NULLIF(t.sort_title, '')",
+    "artist": "(SELECT sort_name FROM artists WHERE id = t.artist_id)",
+    "album": "(SELECT sort_name FROM albums WHERE id = t.album_id)",
+    "year": "NULLIF(t.year, 0)",
+    "duration": "NULLIF(t.duration, 0)",
+    "track": "NULLIF(t.track, 0)",
+    "added": "t.created_at",
+    "plays": "COALESCE(a.play_count, 0)",
+    "played": "a.last_played",
+    "rating": "NULLIF(a.rating, 0)",
+    "favorite": "a.starred_at",
+    "genre": "NULLIF(t.genres, '') COLLATE NOCASE",
+    "source": "s.added_by COLLATE NOCASE",
+    "bitrate": "NULLIF(t.bitrate, 0)",
+    "size": "t.size",
+}
+
+
+@router.get("/songs")
+def song_list(sort: str = "title", dir: str = "", q: str = "", genre: str = "", artist: str = "",
+              offset: int = 0, limit: int = 100, user=Depends(current_user)):
+    if sort not in SONG_SORTS:
+        raise HTTPException(400, "Unknown sort")
+    # inside one album, songs stay in disc and track order
+    tail = ("t.album_id, t.disc, t.track, t.id" if sort in ("artist", "album") else "t.sort_title, t.artist, t.id")
+    if sort == "artist":  # album ids are hashes, so order an artist's albums by name first
+        tail = f"{SONG_SORTS['album']}, {tail}"
+    order = _order(SONG_SORTS[sort], _direction(dir, "asc"), tail)
+    where, params = library.like_terms("t.search", q)
+    if genre:
+        where += " AND t.id IN (SELECT track_id FROM track_genres WHERE genre = ? COLLATE NOCASE)"
+        params.append(genre)
+    if artist:  # everything by one artist, compilation appearances included, in one response
+        where += " AND (t.artist_id = ? OR t.album_artist_id = ?)"
+        params += [artist, artist]
+        limit, offset = -1, 0
+    else:
+        limit = max(1, min(limit, 500))
+    return library.songs(db.get(), user["id"], where, params, order, limit, max(0, offset))
+
+
+# sort -> (where, expression, default direction, tie break). Some sorts only list what makes sense for them.
 ALBUM_SORTS = {
-    "name": ("1", "al.sort_name"),
-    "artist": ("1", "al.artist_sort, al.year, al.sort_name"),
-    "year": ("1", "al.year = 0, al.year DESC, al.sort_name"),
-    "year_asc": ("1", "al.year = 0, al.year, al.sort_name"),
-    "newest": ("1", "al.created_at DESC, al.sort_name"),
-    "recent": ("a.last_played IS NOT NULL", "a.last_played DESC"),
-    "frequent": ("a.play_count > 0", "a.play_count DESC, al.sort_name"),
-    "starred": ("a.starred_at IS NOT NULL", "a.starred_at DESC"),
-    "highest": ("a.rating > 0", "a.rating DESC, al.sort_name"),
-    "random": ("1", "random()"),
+    "name": ("1", "al.sort_name", "asc", "al.id"),
+    "artist": ("1", "al.artist_sort", "asc", "al.year, al.sort_name, al.id"),
+    "year": ("1", "NULLIF(al.year, 0)", "desc", "al.sort_name, al.id"),
+    "newest": ("1", "al.created_at", "desc", "al.sort_name, al.id"),
+    "recent": ("a.last_played IS NOT NULL", "a.last_played", "desc", "al.id"),
+    "frequent": ("a.play_count > 0", "NULLIF(a.play_count, 0)", "desc", "al.sort_name, al.id"),
+    "starred": ("a.starred_at IS NOT NULL", "a.starred_at", "desc", "al.id"),
+    "highest": ("a.rating > 0", "NULLIF(a.rating, 0)", "desc", "al.sort_name, al.id"),
+    "songs": ("1", "al.song_count", "desc", "al.sort_name, al.id"),
+    "duration": ("1", "al.duration", "desc", "al.sort_name, al.id"),
+    "genre": ("1", "NULLIF(al.genre, '') COLLATE NOCASE", "asc", "al.sort_name, al.id"),
+    "random": ("1", "random()", "asc", ""),
 }
 _HAS_ALBUMS = "ar.album_count > 0"
 ARTIST_SORTS = {
-    "name": (_HAS_ALBUMS, "ar.sort_name"),
-    "name_desc": (_HAS_ALBUMS, "ar.sort_name DESC"),
-    "albums": (_HAS_ALBUMS, "ar.album_count DESC, ar.sort_name"),
-    "songs": (_HAS_ALBUMS, "ar.song_count DESC, ar.sort_name"),
-    "newest": (_HAS_ALBUMS, "(SELECT MAX(created_at) FROM albums WHERE artist_id = ar.id) DESC, ar.sort_name"),
-    "recent": (f"{_HAS_ALBUMS} AND a.last_played IS NOT NULL", "a.last_played DESC"),
-    "frequent": (f"{_HAS_ALBUMS} AND a.play_count > 0", "a.play_count DESC, ar.sort_name"),
-    "starred": (f"{_HAS_ALBUMS} AND a.starred_at IS NOT NULL", "a.starred_at DESC"),
-    "random": (_HAS_ALBUMS, "random()"),
+    "name": (_HAS_ALBUMS, "ar.sort_name", "asc", "ar.id"),
+    "albums": (_HAS_ALBUMS, "ar.album_count", "desc", "ar.sort_name, ar.id"),
+    "songs": (_HAS_ALBUMS, "ar.song_count", "desc", "ar.sort_name, ar.id"),
+    "newest": (_HAS_ALBUMS, "(SELECT MAX(created_at) FROM albums WHERE artist_id = ar.id)", "desc",
+               "ar.sort_name, ar.id"),
+    "recent": (f"{_HAS_ALBUMS} AND a.last_played IS NOT NULL", "a.last_played", "desc", "ar.id"),
+    "frequent": (f"{_HAS_ALBUMS} AND a.play_count > 0", "a.play_count", "desc", "ar.sort_name, ar.id"),
+    "starred": (f"{_HAS_ALBUMS} AND a.starred_at IS NOT NULL", "a.starred_at", "desc", "ar.id"),
+    "random": (_HAS_ALBUMS, "random()", "asc", ""),
 }
 
 
@@ -762,24 +820,36 @@ def _strip_keys(items: list[dict], key) -> list[list]:
 
 # shortcut: the whole sorted list goes out in one response (small objects); fine up to ~20k items, page it beyond that
 @router.get("/browse/{kind}")
-def browse(kind: str, sort: str = "name", user=Depends(current_user)):
+def browse(kind: str, sort: str = "name", dir: str = "", genre: str = "", year: int = 0,
+           user=Depends(current_user)):
     con, uid = db.get(), user["id"]
     if kind == "albums":
         if sort not in ALBUM_SORTS:
             raise HTTPException(400, "Unknown sort")
-        where, order = ALBUM_SORTS[sort]
+        where, expr, default, tail = ALBUM_SORTS[sort]
+        order, params = _order(expr, _direction(dir, default), tail), []
+        if genre or year:  # a genre or year page lists all its albums in every order, never-played ones last
+            where = "1"
+        if genre:
+            where += (" AND al.id IN (SELECT t.album_id FROM tracks t JOIN track_genres g ON g.track_id = t.id "
+                      "WHERE g.genre = ? COLLATE NOCASE)")
+            params.append(genre)
+        if year:
+            where += " AND al.year = ?"
+            params.append(year)
         items = [{"id": a["id"], "name": a["name"], "artist": a["artist"], "artistId": a["artistId"],
                   "year": a["year"], "coverArt": a["coverArt"]}
-                 for a in library.albums(con, uid, where, (), order)]
+                 for a in library.albums(con, uid, where, params, order)]
         key = {"name": lambda a: index_letter(a["name"]), "artist": lambda a: index_letter(a["artist"]),
-               "year": lambda a: str(a["year"] or "–"), "year_asc": lambda a: str(a["year"] or "–")}.get(sort)
+               "year": lambda a: str(a["year"] or "–")}.get(sort)
     elif kind == "artists":
         if sort not in ARTIST_SORTS:
             raise HTTPException(400, "Unknown sort")
-        where, order = ARTIST_SORTS[sort]
+        where, expr, default, tail = ARTIST_SORTS[sort]
+        order = _order(expr, _direction(dir, default), tail)
         items = [{"id": a["id"], "name": a["name"], "coverArt": a["coverArt"], "albumCount": a["albumCount"]}
                  for a in library.artists(con, uid, where, (), order)]
-        key = ((lambda a: index_letter(a["name"])) if sort in ("name", "name_desc") else None)
+        key = ((lambda a: index_letter(a["name"])) if sort == "name" else None)
     else:
         raise HTTPException(404, "Unknown list")
     return {"items": items, "keys": _strip_keys(items, key) if key else []}

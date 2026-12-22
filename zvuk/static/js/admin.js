@@ -5,6 +5,7 @@ import {
   secretBox, statusBadge, STATUS,
 } from './ui.js';
 import { app, empty } from './components.js';
+import { sortedList } from './sort.js';
 import { FIELDS, tagForm } from './tagform.js';
 
 const AUDIO_ACCEPT = '.mp3,.flac,.m4a,.ogg,.oga,.opus,.wav,.zip';
@@ -402,13 +403,19 @@ async function reviewHistory() {
   const items = await api('/uploads?scope=done');
   const el = h('div', {}, head('Review history', 'The last 500 reviewed uploads', h('a', { class: 'btn', href: '#/admin/review' }, 'Back to review')));
   if (!items.length) { el.append(empty('No reviewed uploads yet.', 'history')); return el; }
-  el.append(h('table', { class: 'table' },
+  const all = sortedList([
+    ['reviewed', 'Date reviewed', 'desc', (u) => u.reviewedAt],
+    ['file', 'File', 'asc', (u) => u.finalPath || u.originalName],
+    ['user', 'Uploader', 'asc', (u) => u.user],
+    ['result', 'Result', 'asc', (u) => u.state],
+  ], 'Default order', items, (shown) => h('table', { class: 'table' },
     h('thead', {}, h('tr', {}, ['File', 'Uploader', 'Result', 'Reviewed'].map((t) => h('th', { text: t })))),
-    h('tbody', {}, items.map((u) => h('tr', {},
+    h('tbody', {}, shown.map((u) => h('tr', {},
       h('td', {}, h('div', { class: 'ellipsis', text: u.finalPath || u.originalName }), h('div', { class: 'faint ellipsis', text: u.originalName })),
       h('td', { text: u.user }),
       h('td', {}, statusBadge(u.state), u.note ? h('div', { class: 'faint', text: u.note }) : null),
-      h('td', { class: 'faint', text: `${fmtDate(u.reviewedAt)} · ${u.reviewedBy || ''}` }))))));
+      h('td', { class: 'faint', text: `${fmtDate(u.reviewedAt)} · ${u.reviewedBy || ''}` }))))), 'review-history');
+  el.append(h('div', { class: 'sort-row' }, all.control), all.box);
   return el;
 }
 
@@ -494,9 +501,10 @@ export async function users() {
   const el = h('div', {}, head('Users', `${plural(rows.length, 'account')}${invites.length ? ` · ${plural(invites.length, 'invite')} not used yet` : ''}`,
     h('button', { class: 'btn primary', type: 'button', onclick: () => newAccount() }, icon('add'), 'New account')));
   const tbody = h('tbody');
+  const userRows = new Map();
   for (const u of rows) {
     const own = u.id === app.me.id;
-    tbody.append(h('tr', {},
+    userRows.set(u, h('tr', {},
       h('td', {}, h('b', { text: u.username }), own ? h('span', { class: 'faint', text: ' (you)' }) : null),
       h('td', {}, u.name, u.locked ? h('span', { class: 'badge-s locked', text: 'Locked', style: { marginLeft: '6px' } }) : null,
         u.mustChangePassword ? h('span', { class: 'badge-s invite', text: 'Temp. password', style: { marginLeft: '6px' } }) : null),
@@ -513,8 +521,7 @@ export async function users() {
           try { await api(`/users/${u.id}`, { method: 'DELETE' }); toast('User deleted'); reload(); } catch (e) { showError(e); }
         }))));
   }
-  for (const inv of invites) {
-    tbody.append(h('tr', { class: 'dim' },
+  const inviteRows = invites.map((inv) => h('tr', { class: 'dim' },
       h('td', {}, h('span', { class: 'badge-s invite', text: inv.expired ? 'Invite expired' : 'Invite sent' })),
       h('td', { text: inv.name }),
       h('td', {}, rightsBadges(inv)),
@@ -526,10 +533,19 @@ export async function users() {
           if (!await confirmDialog('Cancel invite', `Cancel the invite for ${inv.name}? The key stops working.`, 'Cancel invite', true)) return;
           try { await api(`/invites/${inv.id}`, { method: 'DELETE' }); reload(); } catch (e) { showError(e); }
         }))));
-  }
-  el.append(h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
-    h('thead', {}, h('tr', {}, ['Username', 'Name', 'Rights', 'Last seen', 'Created', ''].map((t) => h('th', { text: t })))),
-    tbody)));
+  // invites stay below the accounts in every order
+  const all = sortedList([
+    ['username', 'Username', 'asc', (u) => u.username],
+    ['name', 'Name', 'asc', (u) => u.name],
+    ['seen', 'Last seen', 'desc', (u) => u.lastSeen],
+    ['created', 'Created', 'desc', (u) => u.created],
+  ], 'Default order', rows, (shown) => {
+    tbody.replaceChildren(...shown.map((u) => userRows.get(u)), ...inviteRows);
+    return h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+      h('thead', {}, h('tr', {}, ['Username', 'Name', 'Rights', 'Last seen', 'Created', ''].map((t) => h('th', { text: t })))),
+      tbody));
+  }, 'users');
+  el.append(h('div', { class: 'sort-row' }, all.control), all.box);
   return el;
 }
 
@@ -608,13 +624,14 @@ export async function suggestions() {
     ? 'Music people would like to have in the library'
     : 'Suggest music you would like in the library. Only you and the admin see your suggestions.'));
   if (!rows.length) el.append(empty('No suggestions yet. Use the + button to add one.', 'bulb'));
+  const cards = new Map();
   for (const s of rows) {
     const picker = h('select', { class: 'input st-select', 'aria-label': 'Status' },
       Object.entries(STATUS).map(([v, t]) => h('option', { value: v, text: t, selected: v === s.status })));
     picker.addEventListener('change', async () => {
       try { await api(`/suggestions/${s.id}`, { method: 'PATCH', json: { status: picker.value } }); app.refreshBadges?.(); reload(); } catch (e) { showError(e); picker.value = s.status; }
     });
-    el.append(h('div', { class: 'sugg' },
+    cards.set(s, h('div', { class: 'sugg' },
       h('div', {},
         h('div', { class: 't' }, s.artist ? `${s.artist} – ` : '', s.title),
         h('div', { class: 'meta' },
@@ -629,6 +646,16 @@ export async function suggestions() {
           try { await api(`/suggestions/${s.id}`, { method: 'DELETE' }); app.refreshBadges?.(); reload(); } catch (e) { showError(e); }
         })),
       s.comment ? h('div', { class: 'comment', text: s.comment }) : null));
+  }
+  if (rows.length) {
+    const all = sortedList([
+      ['date', 'Date', 'desc', (x) => x.created],
+      ['artist', 'Artist', 'asc', (x) => x.artist || null],
+      ['title', 'Title', 'asc', (x) => x.title],
+      ['status', 'Status', 'asc', (x) => Object.keys(STATUS).indexOf(x.status)],
+      ...(isAdmin ? [['user', 'From', 'asc', (x) => x.user]] : []),
+    ], 'Default order', rows, (shown) => h('div', {}, shown.map((x) => cards.get(x))), 'suggestions');
+    el.append(h('div', { class: 'sort-row' }, all.control), all.box);
   }
   el.append(h('button', { class: 'fab', type: 'button', title: 'Suggest music', 'aria-label': 'Suggest music', onclick: suggestDialog }, icon('add')));
   return el;

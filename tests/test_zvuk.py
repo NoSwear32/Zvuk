@@ -241,6 +241,86 @@ class LibraryTests(Base):
         self.assertIn("starred", after)
 
 
+class SortTests(Base):
+    def songs(self, **params):
+        r = self.client.get("/api/songs", params=params)
+        self.assertEqual(r.status_code, 200, r.text)
+        return r.json()
+
+    def test_every_song_sort_pages_the_whole_library(self):
+        from zvuk.webapi import SONG_SORTS
+        self.login()
+        everything = sorted(s["id"] for s in self.songs(limit=500))
+        for sort in SONG_SORTS:
+            for direction in ("asc", "desc"):
+                paged = [s["id"] for offset in range(0, len(everything), 2)
+                         for s in self.songs(sort=sort, dir=direction, limit=2, offset=offset)]
+                self.assertEqual(sorted(paged), everything, (sort, direction))
+
+    def test_song_order_and_missing_values_last(self):
+        self.login()
+        years = [s.get("year") for s in self.songs(sort="year")]
+        self.assertEqual(years, [1999, 1999, 2014, 2014, None, None])
+        years = [s.get("year") for s in self.songs(sort="year", dir="desc")]
+        self.assertEqual(years, [2014, 2014, 1999, 1999, None, None])
+        titles = [s["title"] for s in self.songs(sort="title", q="ruza")]
+        self.assertEqual(titles, ["Ruža"])
+        album = [s["title"] for s in self.songs(sort="album", dir="desc") if s["album"] == "Live"]
+        self.assertEqual(album, ["Opening", "Closing"])  # disc and track order stays inside an album
+
+    def test_play_count_and_rating_sort_per_user(self):
+        self.make_user("amra")
+        closing = self.songs(q="closing")[0]["id"]
+        self.sub("scrobble", id=closing)
+        self.sub("setRating", id=closing, rating=4)
+        for sort in ("plays", "played", "rating"):
+            self.assertEqual(self.songs(sort=sort, dir="desc")[0]["id"], closing, sort)
+        with TestClient(self.app) as other:
+            self.login(other, "amra", "password1")
+            mine = other.get("/api/songs", params={"sort": "rating", "dir": "desc"}).json()
+            self.assertEqual([s.get("userRating") for s in mine], [None] * 6)
+
+    def test_song_filters_and_bad_keys(self):
+        self.login()
+        self.assertEqual(sorted(s["title"] for s in self.songs(genre="rock")), ["Closing", "Opening"])
+        someone = self.songs(q="hit")[0]["artistId"]  # only appears on a compilation
+        self.assertEqual([s["title"] for s in self.songs(artist=someone)], ["Hit"])
+        for params in ({"sort": "title; DROP TABLE tracks"}, {"dir": "sideways"}):
+            self.assertEqual(self.client.get("/api/songs", params=params).status_code, 400, params)
+        for kind in ("albums", "artists"):
+            self.assertEqual(self.client.get(f"/api/browse/{kind}", params={"dir": "x"}).status_code, 400)
+
+    def test_album_browse_direction_and_filters(self):
+        self.login()
+
+        def names(**params):
+            return [a["name"] for a in self.client.get("/api/browse/albums", params=params).json()["items"]]
+        self.assertEqual(names(sort="name", dir="desc"), names(sort="name")[::-1])
+        self.assertEqual(names(genre="Rock"), ["Live"])
+        self.assertEqual(names(year=2014), ["Hotel Nacional"])
+
+    def test_year_and_genre_pages_keep_every_album(self):
+        from zvuk.webapi import ALBUM_SORTS
+        self.login()
+        for sort in ALBUM_SORTS:
+            for direction in ("asc", "desc"):
+                for scope in ({"year": 1999}, {"genre": "Rock"}):
+                    r = self.client.get("/api/browse/albums", params={"sort": sort, "dir": direction, **scope})
+                    self.assertEqual([a["name"] for a in r.json()["items"]], ["Live"], (sort, direction, scope))
+
+    def test_artist_sort_keeps_albums_in_name_order(self):
+        for i, album in enumerate(("Aaa", "Bbb", "Ccc", "Ddd", "Eee")):
+            fixtures.make_mp3(self.music / "Many" / album / "01.mp3", title=f"Song {album}", artist="Many",
+                              album=album, track=1)
+        scanner.run()
+        self.login()
+        got = [s["album"] for s in self.songs(sort="artist") if s["artist"] == "Many"]
+        self.assertEqual(got, ["Aaa", "Bbb", "Ccc", "Ddd", "Eee"])
+
+    def test_song_list_needs_login(self):
+        self.assertEqual(self.client.get("/api/songs").status_code, 401)
+
+
 class AuthTests(Base):
     def test_password_token_and_hex(self):
         self.sub("ping")

@@ -1,7 +1,8 @@
 // Reusable pieces: song tables, album/artist cards, star and rating controls, song menus.
-import { sub, list, downloadUrl } from './api.js';
+import { sub, api, list, downloadUrl } from './api.js';
 import { h, icon, iconBtn, swapIcon, cover, fmtTime, toast, showError, showMenu, dialog, plural } from './ui.js';
 import { editSong } from './tagform.js';
+import { SONG_FIELDS } from './sort.js';
 
 // Shared app state (filled in by main.js).
 export const app = { player: null, me: null, playlistsChanged: () => {} };
@@ -18,12 +19,9 @@ export async function albumSongs(id) {
   return list((await sub('getAlbum', { id })).album.song);
 }
 
-export async function artistSongs(id) {
-  const artist = (await sub('getArtist', { id })).artist;
-  const albums = list(artist.album);
-  const all = [];
-  for (const al of albums) all.push(...await albumSongs(al.id));
-  return all;
+/** Everything by one artist, compilation appearances included, grouped by album. */
+export function artistSongs(id) {
+  return api(`/songs?${new URLSearchParams({ artist: id, sort: 'album' })}`);
 }
 
 export async function playAlbum(id, shuffle = false) {
@@ -140,10 +138,28 @@ export function songMenu(ev, song, extra = []) {
 }
 
 // ---------------------------------------------------------------- song table
+const DETAILS = ['year', 'genre', 'track', 'plays', 'rating', 'bitrate'];
+
+/** The small third line of a song row. Album and source only show where their columns are hidden. */
+function songNote(s, opts, album) {
+  const key = opts.sorted && opts.sorted[0];
+  const keys = opts.details ? DETAILS.filter((k) => k !== 'rating' || s.userRating) : [];
+  if (key && !keys.includes(key)) keys.push(key);
+  const bits = keys.map((k) => {
+    const show = SONG_FIELDS.find((f) => f[0] === k)[4];
+    const value = show && show(s);
+    return value ? h('span', { text: value }) : null;
+  }).filter(Boolean);
+  if (album && (opts.details || key === 'album') && s.album) bits.push(h('span', { class: 'narrow-album', text: s.album }));
+  if (key === 'source') bits.push(h('span', { class: 'narrow-src' }, sourceTag(s)));
+  return bits.length ? h('div', { class: 't-note' }, bits) : null;
+}
+
 /**
  * opts: { album: show album column, cover: show cover, number: 'track' | 'index',
  *         discs: group by disc, extra: (song) => text, menuExtra: (song, i) => items,
- *         reorder: (from, to) => void }
+ *         reorder: (from, to) => void,
+ *         details: show year, genre, plays… under each title, sorted: the SONG_FIELDS entry sorted by }
  */
 export function songTable(songs, opts = {}) {
   songs = list(songs);
@@ -176,7 +192,8 @@ export function songTable(songs, opts = {}) {
       opts.cover ? h('td', { class: 'c-cover' }, cover(s.coverArt, 80)) : null,
       h('td', {},
         h('div', { class: 't-title ellipsis', text: s.title }),
-        h('div', { class: 't-sub ellipsis' }, s.artistId ? link(artistHref(s.artistId), s.artist) : s.artist)),
+        h('div', { class: 't-sub ellipsis' }, s.artistId ? link(artistHref(s.artistId), s.artist) : s.artist),
+        songNote(s, opts, album)),
       album ? h('td', { class: 'c-album ellipsis' }, s.albumId ? link(albumHref(s.albumId), s.album, 'muted') : s.album) : null,
       h('td', { class: 'c-src' }, sourceTag(s)),
       opts.extra ? h('td', { class: 'c-extra ellipsis', text: opts.extra(s, i) }) : null,
@@ -274,9 +291,10 @@ export function empty(text, iconName = 'note') {
   return h('div', { class: 'empty' }, icon(iconName), text);
 }
 
-export function section(title, content, moreHref) {
+export function section(title, content, moreHref, control) {
   return h('section', { class: 'section' },
-    h('div', { class: 'section-head' }, h('h2', { text: title }), moreHref ? link(moreHref, 'Show all') : null),
+    h('div', { class: 'section-head' }, h('h2', { text: title }), moreHref ? link(moreHref, 'Show all') : null,
+      control ? h('div', { class: 'spacer' }) : null, control),
     content);
 }
 

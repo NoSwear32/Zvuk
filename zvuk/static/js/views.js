@@ -8,6 +8,7 @@ import {
   app, link, albumHref, artistHref, albumSongs, artistSongs, starButton, ratingStars, addToPlaylist, songTable,
   albumCard, artistCard, playlistCard, grid, shelf, empty, section, pager, sourceTag,
 } from './components.js';
+import { SONG_FIELDS, ALBUM_FIELDS, ARTIST_FIELDS, sortControl, sortedList, sorter } from './sort.js';
 
 const PAGE = 60;
 
@@ -28,6 +29,11 @@ function playButtons(getSongs) {
     h('button', { class: 'icon-btn big', type: 'button', title: 'Play', 'aria-label': 'Play', onclick: () => run(false) }, icon('play')),
     iconBtn('shuffle', 'Shuffle', () => run(true)),
   ];
+}
+
+/** The sort control on its own line above a list. */
+function sortRow({ control, box }) {
+  return [h('div', { class: 'sort-row' }, control), box];
 }
 
 // ---------------------------------------------------------------- home (dashboard)
@@ -129,29 +135,47 @@ export async function home() {
 
 // ---------------------------------------------------------------- albums
 // ---------------------------------------------------------------- albums and artists (one page layout)
-const ALBUM_SORTS = [
-  ['name', 'Name (A–Z)'], ['artist', 'Artist (A–Z)'], ['year', 'Year (newest first)'], ['year_asc', 'Year (oldest first)'],
-  ['newest', 'Recently added'], ['recent', 'Recently played'], ['frequent', 'Most played'], ['starred', 'Favorites'],
-  ['highest', 'Top rated'], ['random', 'Random'],
-];
-const ARTIST_SORTS = [
-  ['name', 'Name (A–Z)'], ['name_desc', 'Name (Z–A)'], ['albums', 'Most albums'], ['songs', 'Most songs'],
-  ['newest', 'Recently added'], ['recent', 'Recently played'], ['frequent', 'Most played'], ['starred', 'Favorites'],
-  ['random', 'Random'],
-];
+/** Sort key and direction from the address; old links are translated. */
+function sortFromQuery(q, fields, first) {
+  const old = { alphabeticalByName: ['name'], alphabeticalByArtist: ['artist'], byYear: ['year'], year_asc: ['year', 'asc'], name_desc: ['name', 'desc'] };
+  let key = q.get('sort') || q.get('type');
+  let dir = q.get('dir');
+  if (old[key]) [key, dir = dir] = old[key];
+  const field = fields.find((f) => f[0] === key) || fields.find((f) => f[0] === first);
+  return [field[0], dir === 'asc' || dir === 'desc' ? dir : field[2]];
+}
+
+/** A sort control whose choice lives in the address, so the server sorts the whole list. */
+function urlSort(path, q, fields, first) {
+  const [sort, dir] = sortFromQuery(q, fields, first);
+  const control = sortControl(fields, sort, dir, (k, d) => {
+    const next = new URLSearchParams(q);
+    next.delete('type');
+    next.set('sort', k);
+    next.set('dir', d);
+    location.hash = `${path}?${next}`;
+  });
+  return { sort, dir, control, field: fields.find((f) => f[0] === sort) };
+}
+
+/** Songs from the server, 100 at a time, already sorted. */
+function pagedSongs(el, params, opts) {
+  const box = h('div');
+  el.append(box);
+  const all = [];
+  return pager(el, (offset) => api(`/songs?${new URLSearchParams({ ...params, offset, limit: 100 })}`), (items) => {
+    all.push(...items);
+    box.replaceChildren(all.length ? songTable(all, opts) : empty('No songs found.'));
+  }, 100);
+}
+
 const SIZES = ['normal', 'big', 'small']; // big = 50% larger, small = 50% smaller
 const gridSize = () => (SIZES.includes(localStorage.getItem('zvuk.gridSize')) ? localStorage.getItem('zvuk.gridSize') : 'normal');
-const LEGACY_SORT = { alphabeticalByName: 'name', alphabeticalByArtist: 'artist' }; // old links used ?type=
 
 /** The page for Albums and Artists: title, size button and sort menu on one row, then the same grid. */
-async function browsePage(kind, title, sorts, card, emptyText, q) {
-  const type = q.get('type');
-  const wanted = q.get('sort') || LEGACY_SORT[type] || type;
-  const sort = sorts.some(([v]) => v === wanted) ? wanted : 'name';
-  const { items } = await api(`/browse/${kind}?sort=${sort}`);
-  const sortSel = h('select', { class: 'input sort-select', 'aria-label': 'Sort' },
-    sorts.map(([v, label]) => h('option', { value: v, text: label, selected: v === sort })));
-  sortSel.addEventListener('change', () => { location.hash = `#/${kind}?sort=${sortSel.value}`; });
+async function browsePage(kind, title, fields, card, emptyText, q) {
+  const { sort, dir, control } = urlSort(`#/${kind}`, q, fields, 'name');
+  const { items } = await api(`/browse/${kind}?sort=${sort}&dir=${dir}`);
   const sizeBtn = h('button', { class: 'icon-btn size-btn', type: 'button' }, icon('grid'));
   const paint = (turns) => {
     const now = gridSize();
@@ -165,7 +189,7 @@ async function browsePage(kind, title, sorts, card, emptyText, q) {
     g.className = `grid size-${gridSize()}`;
     paint(++turns);
   });
-  const el = h('div', {}, h('div', { class: 'page-head' }, h('h1', { text: title }), h('div', { class: 'spacer' }), sizeBtn, sortSel));
+  const el = h('div', {}, h('div', { class: 'page-head browse-head' }, h('h1', { text: title }), h('div', { class: 'spacer' }), sizeBtn, control));
   if (!items.length) { el.append(empty(emptyText, kind === 'albums' ? 'album' : 'artist')); return el; }
 
   // The grid fills in batches as you scroll.
@@ -186,7 +210,7 @@ async function browsePage(kind, title, sorts, card, emptyText, q) {
 }
 
 export function albums(_p, q) {
-  return browsePage('albums', 'Albums', ALBUM_SORTS, albumCard, 'No albums here yet.', q);
+  return browsePage('albums', 'Albums', ALBUM_FIELDS, albumCard, 'No albums here yet.', q);
 }
 
 // ---------------------------------------------------------------- album
@@ -209,41 +233,57 @@ export async function album([id]) {
       h('div', { class: 'info' }, h('div', { class: 'kind', text: al.isCompilation ? 'Compilation' : 'Album' }),
         h('h1', { text: al.name }), h('div', { class: 'meta' }, meta),
         h('div', { class: 'actions' }, ...playButtons(async () => songs), starButton(al, 'album'), ratingStars(al), more))),
-    songTable(songs, { album: false, number: 'track', discs: true }));
+    ...sortRow(sortedList(SONG_FIELDS.filter((f) => f[0] !== 'album'), 'Track order', songs,
+      (shown, by) => songTable(shown, { album: false, number: 'track', discs: !by.key, sorted: by.field }))));
 }
 
 // ---------------------------------------------------------------- artists
 export function artists(_p, q) {
-  return browsePage('artists', 'Artists', ARTIST_SORTS, artistCard, 'No artists yet.', q);
+  return browsePage('artists', 'Artists', ARTIST_FIELDS, artistCard, 'No artists yet.', q);
 }
 
 export async function artist([id]) {
-  const ar = (await sub('getArtist', { id })).artist;
+  const [ar, songs] = await Promise.all([sub('getArtist', { id }).then((r) => r.artist), artistSongs(id)]);
   const albumsList = list(ar.album);
-  const top = list((await sub('getTopSongs', { artist: ar.name, count: 10 }).catch(() => ({ topSongs: {} }))).topSongs.song);
+  // "Album order" follows the albums above (by year); appearances on other artists' albums come last.
+  const rank = new Map(albumsList.map((a, i) => [a.id, i]));
+  const at = (s) => (rank.has(s.albumId) ? rank.get(s.albumId) : albumsList.length);
+  songs.sort((a, b) => at(a) - at(b));
+  let shownSongs = songs;
+  const all = sortedList(SONG_FIELDS, 'Album order', songs, (shown, by) => {
+    shownSongs = shown;
+    return shown.length ? songTable(shown, { cover: true, details: true, sorted: by.field }) : empty('No songs found.');
+  }, 'artist');
   const el = h('div', {},
     h('div', { class: 'hero' }, cover(ar.coverArt, 600, { round: true, fallback: 'artist' }),
       h('div', { class: 'info' }, h('div', { class: 'kind', text: 'Artist' }), h('h1', { text: ar.name }),
-        h('div', { class: 'meta', text: plural(ar.albumCount, 'album') }),
-        h('div', { class: 'actions' }, ...playButtons(() => artistSongs(id)), starButton(ar, 'artist')))));
-  if (top.length) el.append(section('Popular songs', songTable(top, { cover: true })));
-  el.append(section('Albums', grid(albumsList, albumCard)));
+        h('div', { class: 'meta', text: `${plural(ar.albumCount, 'album')} · ${plural(songs.length, 'song')}` }),
+        h('div', { class: 'actions' }, ...playButtons(async () => shownSongs), starButton(ar, 'artist')))));
+  if (albumsList.length) el.append(section('Albums', shelf(albumsList, albumCard)));
+  el.append(section('All songs', all.box, null, all.control));
   return el;
 }
 
 // ---------------------------------------------------------------- genres
+const GENRE_FIELDS = [
+  ['name', 'Name', 'asc', (g) => g.value],
+  ['albums', 'Album count', 'desc', (g) => g.albumCount],
+  ['songs', 'Song count', 'desc', (g) => g.songCount],
+];
+
 export async function genres() {
   const gs = list((await sub('getGenres')).genres.genre).sort((a, b) => b.songCount - a.songCount);
-  const el = h('div', {}, head('Genres', plural(gs.length, 'genre')));
-  if (!gs.length) { el.append(empty('No genres found in your tags.', 'genre')); return el; }
-  el.append(h('div', { class: 'chips' }, gs.map((g) => h('a', { class: 'chip', href: `#/genre/${encodeURIComponent(g.value)}` },
-    g.value, h('small', { text: `${g.albumCount} albums · ${g.songCount} songs` })))));
-  return el;
+  if (!gs.length) return h('div', {}, head('Genres', plural(gs.length, 'genre')), empty('No genres found in your tags.', 'genre'));
+  const all = sortedList(GENRE_FIELDS, 'Most songs', gs, (shown) => h('div', { class: 'chips' }, shown.map((g) => h('a', { class: 'chip', href: `#/genre/${encodeURIComponent(g.value)}` },
+    g.value, h('small', { text: `${g.albumCount} albums · ${g.songCount} songs` })))), 'genres');
+  return h('div', {}, head('Genres', plural(gs.length, 'genre'), all.control), all.box);
 }
 
 export async function genre([name], q) {
   const tab = q.get('tab') || 'albums';
-  const el = h('div', {}, head(name, 'Genre',
+  const path = `#/genre/${encodeURIComponent(name)}`;
+  const by = tab === 'songs' ? urlSort(path, q, SONG_FIELDS, 'title') : urlSort(path, q, ALBUM_FIELDS, 'name');
+  const el = h('div', {}, head(name, 'Genre', by.control,
     h('button', {
       class: 'btn primary', type: 'button',
       onclick: async () => {
@@ -254,45 +294,39 @@ export async function genre([name], q) {
       },
     }, icon('shuffle'), 'Shuffle genre')));
   el.append(h('div', { class: 'tabs' }, ['albums', 'songs'].map((t) => h('a', {
-    class: `tab${t === tab ? ' on' : ''}`, href: `#/genre/${encodeURIComponent(name)}?tab=${t}`, text: t === 'albums' ? 'Albums' : 'Songs',
+    class: `tab${t === tab ? ' on' : ''}`, href: `${path}?tab=${t}`, text: t === 'albums' ? 'Albums' : 'Songs',
   }))));
-  if (tab === 'songs') {
-    const box = h('div');
-    el.append(box);
-    const all = [];
-    await pager(el, async (offset) => list((await sub('getSongsByGenre', { genre: name, count: 100, offset })).songsByGenre.song),
-      (items) => { all.push(...items); box.replaceChildren(songTable(all, { cover: true })); }, 100);
-  } else {
-    const g = h('div', { class: 'grid' });
-    el.append(g);
-    await pager(el, async (offset) => list((await sub('getAlbumList2', { type: 'byGenre', genre: name, size: PAGE, offset })).albumList2.album),
-      (items) => items.forEach((a) => g.append(albumCard(a))), PAGE);
-  }
+  if (tab === 'songs') await pagedSongs(el, { genre: name, sort: by.sort, dir: by.dir }, { cover: true, sorted: by.field });
+  else el.append(grid((await api(`/browse/albums?${new URLSearchParams({ genre: name, sort: by.sort, dir: by.dir })}`)).items, albumCard));
   return el;
 }
 
 // ---------------------------------------------------------------- years
+const YEAR_FIELDS = [['year', 'Year', 'desc', (y) => y.year], ['albums', 'Album count', 'desc', (y) => y.albums]];
+
+const yearChip = (y) => h('a', { class: 'chip', href: `#/year/${y.year}` }, String(y.year), h('small', { text: plural(y.albums, 'album') }));
+
 export async function years() {
-  const ys = await api('/years');
-  const el = h('div', {}, head('Years'));
-  if (!ys.length) { el.append(empty('No years found in your tags.', 'calendar')); return el; }
-  const decades = new Map();
-  ys.forEach((y) => {
-    const d = Math.floor(y.year / 10) * 10;
-    if (!decades.has(d)) decades.set(d, []);
-    decades.get(d).push(y);
-  });
-  for (const [d, items] of [...decades.entries()].sort((a, b) => b[0] - a[0])) {
-    el.append(section(`${d}s`, h('div', { class: 'chips' }, items.map((y) => h('a', { class: 'chip', href: `#/year/${y.year}` },
-      String(y.year), h('small', { text: plural(y.albums, 'album') }))))));
-  }
-  return el;
+  const ys = await api('/years'); // newest first
+  if (!ys.length) return h('div', {}, head('Years'), empty('No years found in your tags.', 'calendar'));
+  const all = sortedList(YEAR_FIELDS, 'Newest first', ys, (shown, by) => {
+    if (by.key === 'albums') return h('div', { class: 'chips' }, shown.map(yearChip));
+    const decades = new Map();
+    shown.forEach((y) => {
+      const d = Math.floor(y.year / 10) * 10;
+      if (!decades.has(d)) decades.set(d, []);
+      decades.get(d).push(y);
+    });
+    return h('div', {}, [...decades].map(([d, items]) => section(`${d}s`, h('div', { class: 'chips' }, items.map(yearChip)))));
+  }, 'years');
+  return h('div', {}, head('Years', '', all.control), all.box);
 }
 
-export async function year([y]) {
+export async function year([y], q) {
   const n = Number(y);
-  const items = list((await sub('getAlbumList2', { type: 'byYear', fromYear: n, toYear: n, size: 500 })).albumList2.album);
-  return h('div', {}, head(String(n), plural(items.length, 'album'),
+  const by = urlSort(`#/year/${n}`, q, ALBUM_FIELDS.filter((f) => f[0] !== 'year'), 'name');
+  const { items } = await api(`/browse/albums?${new URLSearchParams({ year: n, sort: by.sort, dir: by.dir })}`);
+  return h('div', {}, head(String(n), plural(items.length, 'album'), by.control,
     h('a', { class: 'btn', href: `#/year/${n - 1}` }, '← ', String(n - 1)), h('a', { class: 'btn', href: `#/year/${n + 1}` }, String(n + 1), ' →')),
   items.length ? grid(items, albumCard) : empty('No albums from this year.', 'calendar'));
 }
@@ -300,27 +334,26 @@ export async function year([y]) {
 // ---------------------------------------------------------------- songs
 export async function songs(_p, q) {
   const filter = q.get('q') || '';
-  const input = h('input', { class: 'input', placeholder: 'Filter songs…', value: filter, style: { maxWidth: '320px' } });
+  const by = urlSort('#/songs', q, SONG_FIELDS, 'title');
+  const typing = document.activeElement && document.activeElement.classList.contains('song-filter');
+  const input = h('input', { class: 'input song-filter', placeholder: 'Filter songs…', value: filter, style: { maxWidth: '320px' } });
   let t;
   input.addEventListener('input', () => {
     clearTimeout(t);
-    t = setTimeout(() => { location.hash = `#/songs${input.value.trim() ? `?q=${encodeURIComponent(input.value.trim())}` : ''}`; }, 400);
+    t = setTimeout(() => {
+      const text = input.value.trim();
+      location.hash = `#/songs?${new URLSearchParams({ ...(text ? { q: text } : {}), sort: by.sort, dir: by.dir })}`;
+    }, 400);
   });
-  const el = h('div', {}, head('Songs', '', input));
-  const box = h('div');
-  el.append(box);
-  const all = [];
-  await pager(el, async (offset) => list((await sub('search3', {
-    query: filter, songCount: 100, songOffset: offset, artistCount: 0, albumCount: 0,
-  })).searchResult3.song), (items) => {
-    all.push(...items);
-    box.replaceChildren(all.length ? songTable(all, { cover: true }) : empty('No songs found.'));
-  }, 100);
-  setTimeout(() => { if (filter) { input.focus(); input.setSelectionRange(filter.length, filter.length); } }, 0);
+  const el = h('div', {}, head('Songs', '', input, by.control));
+  await pagedSongs(el, { q: filter, sort: by.sort, dir: by.dir }, { cover: true, sorted: by.field });
+  setTimeout(() => { if (typing) { input.focus(); input.setSelectionRange(input.value.length, input.value.length); } }, 0);
   return el;
 }
 
 // ---------------------------------------------------------------- folders
+const FOLDER_FIELDS = [['name', 'Name', 'asc', (d) => d.name]];
+
 export async function folders([id]) {
   let dirs; let songsHere; let title = 'Folders'; let parent = null;
   if (!id) {
@@ -338,13 +371,19 @@ export async function folders([id]) {
   const el = h('div', {}, head(title, id ? '' : 'Browse the music folder as it is on disk',
     id ? h('a', { class: 'btn', href: parent ? `#/folders/${encodeURIComponent(parent)}` : '#/folders' }, icon('back'), 'Up') : null));
   if (dirs.length) {
-    el.append(h('div', { class: 'grid' }, dirs.map((d) => h('div', { class: 'card' },
+    const sorted = sortedList(FOLDER_FIELDS, 'Default order', dirs, (shown) => h('div', { class: 'grid' }, shown.map((d) => h('div', { class: 'card' },
       cover(d.id, 300, { fallback: 'folder' }),
-      h('div', { class: 'title ellipsis' }, h('a', { class: 'stretch', href: `#/folders/${encodeURIComponent(d.id)}`, text: d.name }))))));
+      h('div', { class: 'title ellipsis' }, h('a', { class: 'stretch', href: `#/folders/${encodeURIComponent(d.id)}`, text: d.name }))))), 'folders');
+    el.append(...sortRow(sorted));
   }
   if (songsHere.length) {
-    el.append(section('Songs', h('div', {}, h('div', { class: 'actions row', style: { marginBottom: '8px' } }, ...playButtons(async () => songsHere)),
-      songTable(songsHere, { cover: true }))));
+    let shownSongs = songsHere;
+    const sorted = sortedList(SONG_FIELDS, 'Default order', songsHere, (shown, by) => {
+      shownSongs = shown;
+      return songTable(shown, { cover: true, sorted: by.field });
+    }, 'folder-songs');
+    el.append(section('Songs', h('div', {}, h('div', { class: 'actions row', style: { marginBottom: '8px' } }, ...playButtons(async () => shownSongs)),
+      sorted.box), null, sorted.control));
   }
   if (!dirs.length && !songsHere.length) el.append(empty('This folder is empty.', 'folder'));
   return el;
@@ -359,13 +398,22 @@ export async function favorites(_p, q) {
   el.append(h('div', { class: 'tabs' }, Object.keys(counts).map((t) => h('a', {
     class: `tab${t === tab ? ' on' : ''}`, href: `#/favorites?tab=${t}`, text: `${t[0].toUpperCase()}${t.slice(1)} (${counts[t]})`,
   }))));
-  if (tab === 'albums') el.append(counts.albums ? grid(st.album, albumCard) : empty('Tap the heart on an album to add it here.', 'heart'));
-  else if (tab === 'artists') el.append(counts.artists ? grid(st.artist, artistCard) : empty('Tap the heart on an artist to add it here.', 'heart'));
-  else {
-    const s = list(st.song);
-    el.append(s.length ? h('div', {}, h('div', { class: 'row', style: { marginBottom: '12px' } }, ...playButtons(async () => s)),
-      songTable(s, { cover: true })) : empty('Tap the heart on a song to add it here.', 'heart'));
-  }
+  // only the sorts whose values these lists carry
+  const artistFields = ARTIST_FIELDS.filter((f) => f[3]);
+  if (tab === 'albums') {
+    el.append(...(counts.albums ? sortRow(sortedList(ALBUM_FIELDS.filter((f) => f[3]), 'Default order', list(st.album), (shown) => grid(shown, albumCard), 'fav-albums'))
+      : [empty('Tap the heart on an album to add it here.', 'heart')]));
+  } else if (tab === 'artists') {
+    el.append(...(counts.artists ? sortRow(sortedList(artistFields, 'Default order', list(st.artist), (shown) => grid(shown, artistCard), 'fav-artists'))
+      : [empty('Tap the heart on an artist to add it here.', 'heart')]));
+  } else if (counts.songs) {
+    let shownSongs = list(st.song);
+    const sorted = sortedList(SONG_FIELDS, 'Default order', list(st.song), (shown, by) => {
+      shownSongs = shown;
+      return songTable(shown, { cover: true, sorted: by.field });
+    }, 'fav-songs');
+    el.append(h('div', { class: 'sort-row' }, ...playButtons(async () => shownSongs), h('div', { class: 'spacer' }), sorted.control), sorted.box);
+  } else el.append(empty('Tap the heart on a song to add it here.', 'heart'));
   return el;
 }
 
@@ -380,19 +428,38 @@ export async function history() {
   if (!stats.plays) { el.append(empty('Play some music and your stats will show up here.', 'history')); return el; }
   if (stats.topArtists.length) el.append(section('Top artists', shelf(stats.topArtists, artistCard)));
   if (stats.topAlbums.length) el.append(section('Top albums', shelf(stats.topAlbums, albumCard)));
-  el.append(section('Top songs', songTable(stats.topSongs, { cover: true, extra: (s) => plural(s.playCount, 'play'), extraLabel: 'Plays' })));
-  el.append(section('Recently played', songTable(plays.map((p) => p.song), {
-    cover: true, extra: (s, i) => fmtDate(plays[i].playedAt), extraLabel: 'Played',
-  })));
+  const top = sortedList(SONG_FIELDS, 'Most played', stats.topSongs, (shown, by) => songTable(shown,
+    { cover: true, sorted: by.field, extra: (s) => plural(s.playCount, 'play'), extraLabel: 'Plays' }));
+  el.append(section('Top songs', top.box, null, top.control));
+  // each row carries its own play time, so it stays right in any order
+  const recent = sortedList(SONG_FIELDS, 'Latest first', plays.map((p) => ({ ...p.song, playedAt: p.playedAt })), (shown, by) => songTable(shown,
+    { cover: true, sorted: by.field, extra: (s) => fmtDate(s.playedAt), extraLabel: 'Played' }));
+  el.append(section('Recently played', recent.box, null, recent.control));
   return el;
 }
 
 // ---------------------------------------------------------------- playlists
+const PLAYLIST_FIELDS = [
+  ['name', 'Name', 'asc', (p) => p.name],
+  ['songs', 'Song count', 'desc', (p) => p.songCount],
+  ['duration', 'Duration', 'desc', (p) => p.duration],
+  ['created', 'Date created', 'desc', (p) => p.created],
+  ['changed', 'Last changed', 'desc', (p) => p.changed],
+  ['owner', 'Owner', 'asc', (p) => p.owner],
+];
+
 export async function playlists() {
   const pls = list((await sub('getPlaylists')).playlists.playlist);
-  const mine = pls.filter((p) => !p.readonly);
-  const shared = pls.filter((p) => p.readonly);
-  const el = h('div', {}, head('Playlists', '', h('button', {
+  const by = sorter(PLAYLIST_FIELDS, 'Default order', () => draw(), 'playlists');
+  const lists = h('div');
+  const draw = () => {
+    const shown = by.apply(pls);
+    const mine = shown.filter((p) => !p.readonly);
+    const shared = shown.filter((p) => p.readonly);
+    lists.replaceChildren(section('Your playlists', mine.length ? grid(mine, playlistCard) : empty('No playlists yet. Create one, or use “Add to playlist” on any song.', 'playlist')),
+      ...(shared.length ? [section('Shared with everyone', grid(shared, playlistCard))] : []));
+  };
+  const el = h('div', {}, head('Playlists', '', by.control, h('button', {
     class: 'btn primary', type: 'button',
     onclick: async () => {
       const name = await promptDialog('New playlist', 'Name', '', 'Create');
@@ -404,8 +471,8 @@ export async function playlists() {
       } catch (e) { showError(e); }
     },
   }, icon('add'), 'New playlist')));
-  el.append(section('Your playlists', mine.length ? grid(mine, playlistCard) : empty('No playlists yet. Create one, or use “Add to playlist” on any song.', 'playlist')));
-  if (shared.length) el.append(section('Shared with everyone', grid(shared, playlistCard)));
+  el.append(lists);
+  draw();
   return el;
 }
 
@@ -418,21 +485,25 @@ export async function playlist([id]) {
     app.playlistsChanged();
   };
   const el = h('div');
+  // Sorting only changes the view; dragging works in playlist order, so positions stay true.
+  const by = sorter(SONG_FIELDS, 'Playlist order', () => render());
   const render = () => {
-    const table = songTable(entries, {
+    const table = songTable(by.apply(entries), {
       cover: true,
-      reorder: own ? async (from, to) => {
+      sorted: by.field,
+      reorder: own && !by.key ? async (from, to) => {
         const moved = entries.slice();
         const [x] = moved.splice(from, 1);
         moved.splice(to, 0, x);
         try { await save(moved.map((s) => s.id)); entries = moved; render(); } catch (e) { showError(e); }
       } : null,
-      menuExtra: own ? (s, i) => ['sep', {
+      menuExtra: own ? (song) => ['sep', {
         label: 'Remove from playlist', icon: 'trash', danger: true,
         action: async () => {
           try {
-            await sub('updatePlaylist', { playlistId: pl.id, songIndexToRemove: i });
-            entries.splice(i, 1);
+            const at = entries.indexOf(song); // its place in the playlist, not in the sorted view
+            await sub('updatePlaylist', { playlistId: pl.id, songIndexToRemove: at });
+            entries.splice(at, 1);
             app.playlistsChanged();
             render();
           } catch (e) { showError(e); }
@@ -445,7 +516,7 @@ export async function playlist([id]) {
           h('h1', { text: pl.name }),
           pl.comment ? h('div', { class: 'muted', text: pl.comment }) : null,
           h('div', { class: 'meta', text: `By ${pl.owner} · ${plural(entries.length, 'song')}, ${fmtDuration(entries.reduce((n, s) => n + (s.duration || 0), 0))}` }),
-          h('div', { class: 'actions' }, ...playButtons(async () => entries),
+          h('div', { class: 'actions' }, ...playButtons(async () => by.apply(entries)),
             own ? h('button', { class: 'btn', type: 'button', onclick: () => editPlaylist(pl) }, icon('edit'), 'Edit') : null,
             own ? h('button', {
               class: 'btn danger', type: 'button',
@@ -454,8 +525,9 @@ export async function playlist([id]) {
                 try { await sub('deletePlaylist', { id: pl.id }); app.playlistsChanged(); location.hash = '#/playlists'; } catch (e) { showError(e); }
               },
             }, icon('trash'), 'Delete') : null))),
+      entries.length > 1 ? h('div', { class: 'sort-row' }, by.control) : null,
       entries.length ? table : empty(own ? 'Empty playlist. Use “Add to playlist” in any song menu.' : 'This playlist is empty.', 'playlist'),
-      own && entries.length > 1 ? h('p', { class: 'faint', text: 'Tip: drag songs to change their order.' }) : null);
+      own && entries.length > 1 ? h('p', { class: 'faint', text: by.key ? 'Choose “Playlist order” to drag songs around.' : 'Tip: drag songs to change their order.' }) : null);
   };
   render();
   return el;
@@ -493,9 +565,18 @@ export async function search(_p, q) {
   const r = (await sub('search3', { query, artistCount: 12, albumCount: 18, songCount: 50 })).searchResult3;
   const [ars, als, sgs] = [list(r.artist), list(r.album), list(r.song)];
   if (!ars.length && !als.length && !sgs.length) { el.append(empty('Nothing found.', 'search')); return el; }
-  if (sgs.length) el.append(section('Songs', songTable(sgs, { cover: true }), sgs.length >= 50 ? `#/songs?q=${encodeURIComponent(query)}` : null));
-  if (als.length) el.append(section('Albums', grid(als, albumCard)));
-  if (ars.length) el.append(section('Artists', grid(ars, artistCard)));
+  if (sgs.length) {
+    const found = sortedList(SONG_FIELDS, 'Default order', sgs, (shown, by) => songTable(shown, { cover: true, sorted: by.field }));
+    el.append(section('Songs', found.box, sgs.length >= 50 ? `#/songs?q=${encodeURIComponent(query)}` : null, found.control));
+  }
+  if (als.length) {
+    const found = sortedList(ALBUM_FIELDS.filter((f) => f[3]), 'Default order', als, (shown) => grid(shown, albumCard));
+    el.append(section('Albums', found.box, null, found.control));
+  }
+  if (ars.length) {
+    const found = sortedList(ARTIST_FIELDS.filter((f) => f[3]), 'Default order', ars, (shown) => grid(shown, artistCard));
+    el.append(section('Artists', found.box, null, found.control));
+  }
   return el;
 }
 
