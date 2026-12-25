@@ -752,19 +752,21 @@ SONG_SORTS = {  # key -> expression
     "source": "s.added_by COLLATE NOCASE",
     "bitrate": "NULLIF(t.bitrate, 0)",
     "size": "t.size",
+    "random": "shuffle_key(t.id, {seed})",
 }
 
 
 @router.get("/songs")
 def song_list(sort: str = "title", dir: str = "", q: str = "", genre: str = "", artist: str = "",
-              offset: int = 0, limit: int = 100, user=Depends(current_user)):
+              offset: int = 0, limit: int = 100, seed: int = 0, user=Depends(current_user)):
     if sort not in SONG_SORTS:
         raise HTTPException(400, "Unknown sort")
     # inside one album, songs stay in disc and track order
     tail = ("t.album_id, t.disc, t.track, t.id" if sort in ("artist", "album") else "t.sort_title, t.artist, t.id")
     if sort == "artist":  # album ids are hashes, so order an artist's albums by name first
         tail = f"{SONG_SORTS['album']}, {tail}"
-    order = _order(SONG_SORTS[sort], _direction(dir, "asc"), tail)
+    expr = SONG_SORTS[sort].format(seed=int(seed) % 2**31) if sort == "random" else SONG_SORTS[sort]
+    order = _order(expr, _direction(dir, "asc"), tail)
     where, params = library.like_terms("t.search", q)
     if genre:
         where += " AND t.id IN (SELECT track_id FROM track_genres WHERE genre = ? COLLATE NOCASE)"

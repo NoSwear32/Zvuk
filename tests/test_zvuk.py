@@ -247,6 +247,17 @@ class SortTests(Base):
         self.assertEqual(r.status_code, 200, r.text)
         return r.json()
 
+    def test_random_order_holds_across_pages_and_changes_with_the_seed(self):
+        def order(seed):
+            return [s["id"] for offset in range(0, len(everything), 2)
+                    for s in self.songs(sort="random", seed=seed, limit=2, offset=offset)]
+        self.login()
+        everything = [s["id"] for s in self.songs(limit=500)]
+        first = order(1)
+        self.assertEqual(sorted(first), sorted(everything))
+        self.assertEqual(order(1), first)
+        self.assertGreater(len({tuple(order(seed)) for seed in range(1, 8)}), 1)
+
     def test_every_song_sort_pages_the_whole_library(self):
         from zvuk.webapi import SONG_SORTS
         self.login()

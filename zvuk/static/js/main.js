@@ -3,6 +3,7 @@ import { api, sub, list } from './api.js';
 import { h, icon, iconBtn, modeIcon, swapIcon, cover, fmtTime, showError, debounce, paintRange, closeMenu } from './ui.js';
 import { app, link, albumHref, artistHref, starButton, markPlaying, addToPlaylist, songMenu } from './components.js';
 import { Player } from './player.js';
+import { queueList } from './queue.js';
 import * as V from './views.js';
 import * as A from './admin.js';
 
@@ -185,7 +186,13 @@ async function route() {
     return;
   }
   const search = document.getElementById('search-input');
-  if (search && path !== 'search' && document.activeElement !== search) search.value = '';
+  if (search) {
+    search.placeholder = SEARCHABLE.includes(m.nav) ? `Search ${m.nav}` : 'Search';
+    const button = search.parentElement.querySelector('.search-btn');
+    button.title = search.placeholder;
+    button.setAttribute('aria-label', search.placeholder);
+    if (document.activeElement !== search) search.value = q.get('q') || '';
+  }
   try {
     const el = await m.view(m.params, q);
     if (token !== renderToken) return;
@@ -230,6 +237,7 @@ async function refreshBadges() {
   } catch (e) { /* ignore */ }
 }
 
+const SEARCHABLE = ['songs', 'artists', 'albums', 'years', 'folders']; // tabs the search box filters in place
 const TABS = [['songs', 'Songs'], ['artists', 'Artists'], ['albums', 'Albums'], ['years', 'Years'], ['folders', 'Folders', 'admin']];
 
 function railLink(href, iconName, label, nav, { admin = false, badgeId = null } = {}) {
@@ -239,7 +247,10 @@ function railLink(href, iconName, label, nav, { admin = false, badgeId = null } 
 
 function rail() {
   const me = app.me;
+  const screen = railLink('#', 'expand', 'Player screen', 'playing');
+  screen.addEventListener('click', (e) => { e.preventDefault(); app.openPlayer(); });
   const items = [
+    screen,
     railLink('#/favorites', 'heart', 'Favorites', 'favorites'),
     railLink('#/history', 'history', 'Listening history', 'history'),
     railLink('#/playlists', 'playlist', 'Playlists', 'playlists'),
@@ -263,19 +274,28 @@ function topbar() {
   const input = h('input', { id: 'search-input', class: 'input', type: 'search', placeholder: 'Search', 'aria-label': 'Search' });
   const go = debounce(() => {
     const v = input.value.trim();
-    if (v) location.hash = `#/search?q=${encodeURIComponent(v)}`;
+    const [path, qs] = location.hash.replace(/^#\/?/, '').split('?');
+    const nav = match(path)?.nav;
+    if (!SEARCHABLE.includes(nav)) { if (v) location.hash = `#/search?q=${encodeURIComponent(v)}`; return; }
+    // search where you are; from an album, artist or year page go to that tab's list
+    const base = nav === 'folders' ? path : nav;
+    if (!v && base !== path) return;
+    const params = new URLSearchParams(base === path ? qs : '');
+    if (v) params.set('q', v); else params.delete('q');
+    location.hash = `#/${base}${params.toString() ? `?${params}` : ''}`;
   }, 350);
   input.addEventListener('input', go);
   input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
-  const cta = app.me.canUpload ? h('a', { class: 'cta', href: '#/upload' }, icon('upload'), 'Upload music')
-    : app.me.canSuggest ? h('a', { class: 'cta', href: '#/suggestions' }, icon('bulb'), 'Suggest music') : null;
+  const ctaIcon = (href, name, label) => h('a', { class: 'cta', href, title: label, 'aria-label': label }, icon(name));
+  const cta = app.me.canUpload ? ctaIcon('#/upload', 'upload', 'Upload music')
+    : app.me.canSuggest ? ctaIcon('#/suggestions', 'bulb', 'Suggest music') : null;
   return h('header', { class: 'topbar' },
     h('a', { class: 'brand', href: '#/', title: 'Zvuk – home', 'aria-label': 'Zvuk, home' }, h('img', { src: '/static/img/logo.png', alt: 'Zvuk' })),
     h('nav', { class: 'navtabs', 'aria-label': 'Library' }, TABS.filter(([, , need]) => need !== 'admin' || app.me.isAdmin).map(([nav, label]) => h('a', { href: `#/${nav}`, dataset: { nav }, text: label }))),
     h('div', { class: 'spacer' }),
-    h('div', { class: 'search' }, icon('search'), input),
+    h('div', { class: 'search' }, input, iconBtn('search', 'Search', () => input.focus(), 'search-btn')),
     cta,
-    h('a', { class: 'user-chip', href: '#/settings', title: 'Settings' }, h('span', { class: 'name', text: app.me.name }),
+    h('a', { class: 'user-chip', href: '#/settings', title: `${app.me.name} – settings`, 'aria-label': `${app.me.name}, settings` },
       h('span', { class: 'avatar', text: app.me.name.slice(0, 1) })));
 }
 
@@ -323,9 +343,9 @@ function playerBar(p) {
       document.title = 'Zvuk';
       return;
     }
-    np.replaceChildren(h('div', { class: 'np-tile' }, cover(s.coverArt, 120)), // the glow behind the disc is drawn by .np-tile
+    np.replaceChildren(h('div', { class: 'np-tile opens-player', onclick: openScreen }, cover(s.coverArt, 120)), // the glow behind the disc is drawn by .np-tile
       h('div', { class: 'txt' },
-        h('div', { class: 't ellipsis' }, h('span', {}, s.albumId ? link(albumHref(s.albumId), s.title) : s.title)),
+        h('div', { class: 't ellipsis' }, h('span', {}, h('a', { href: '#', title: 'Open the player screen', onclick: (e) => { e.preventDefault(); openScreen(); } }, s.title))),
         h('div', { class: 'a ellipsis' }, s.artistId ? link(artistHref(s.artistId), s.artist) : s.artist)),
       starButton(s, 'song'),
       iconBtn('more', 'More', (e) => songMenu(e, s), 'sm'));
@@ -366,13 +386,103 @@ function playerBar(p) {
   p.addEventListener('queue', () => { if (drawerMode === 'queue') renderDrawer(); });
   paintTrack(); paintState(); paintTime(); paintModes(); paintVolume();
 
+  const controls = h('div', { class: 'controls' },
+    h('div', { class: 'btns' }, shuffleBtn, iconBtn('prev', 'Previous', () => p.prev()), playBtn,
+      iconBtn('next', 'Next', () => p.next()), repeatBtn),
+    h('div', { class: 'progress' }, cur, seek, total));
+
+  // The full-screen player borrows the bar's controls while it is open, so they stay wired up.
+  function openScreen() {
+    if (document.querySelector('.np-screen')) return;
+    const art = h('div', { class: 'np-screen-art' });
+    const info = h('div', { class: 'np-screen-info' });
+    const dlg = h('dialog', { class: 'np-screen', 'aria-label': 'Now playing' });
+    let view = null; // what stands where the disc is: null (the disc), 'lyrics' or 'queue'
+    let editing = false;
+
+    // volume: the slider slides out beside the button; the button mutes
+    const level = h('input', { type: 'range', min: 0, max: 100, 'aria-label': 'Volume' });
+    const mute = iconBtn('volume', 'Mute', () => {
+      // without a mouse the first tap only opens the slider
+      if (matchMedia('(hover: none)').matches && !volume.classList.contains('open')) { volume.classList.add('open'); return; }
+      p.toggleMute();
+    });
+    const volume = h('div', { class: 'np-vol' }, level, mute);
+    level.addEventListener('input', () => { p.setVolume(level.value / 100); paintRange(level); });
+    dlg.addEventListener('pointerdown', (e) => { if (!volume.contains(e.target)) volume.classList.remove('open'); });
+    const paintLevel = () => {
+      const silent = p.audio.muted || p.audio.volume === 0;
+      level.value = silent ? 0 : Math.round(p.audio.volume * 100);
+      paintRange(level);
+      swapIcon(mute, silent ? 'mute' : 'volume');
+      mute.title = silent ? 'Unmute' : 'Mute';
+      mute.setAttribute('aria-label', mute.title);
+    };
+
+    const show = (next) => {
+      view = view === next ? null : next;
+      editing = false;
+      paintStage();
+      art.querySelector('.current')?.scrollIntoView({ block: 'nearest' });
+    };
+    const lyrics = iconBtn('lyrics', 'Lyrics', () => show('lyrics'));
+    const queue = iconBtn('queue', 'Queue', () => show('queue'));
+    const paintStage = () => {
+      const s = p.current;
+      const scroll = art.querySelector('.q-scroll')?.scrollTop || 0;
+      lyricLines = [];
+      art.classList.toggle('has-panel', !!view);
+      lyrics.classList.toggle('on', view === 'lyrics');
+      lyrics.setAttribute('aria-pressed', String(view === 'lyrics'));
+      queue.classList.toggle('on', view === 'queue');
+      queue.setAttribute('aria-pressed', String(view === 'queue'));
+      if (!view) art.replaceChildren(cover(s ? s.coverArt : null, 1200));
+      else if (view === 'lyrics') art.replaceChildren(h('div', { class: 'np-panel' }, lyricsBox(s)));
+      else {
+        const edit = iconBtn('edit', editing ? 'Done editing' : 'Edit queue', () => { editing = !editing; paintStage(); }, editing ? 'on' : '');
+        const rows = h('div', { class: 'q-scroll' }, p.queue.length ? queueList(p, editing) : h('div', { class: 'empty', text: 'The queue is empty.' }));
+        art.replaceChildren(h('div', { class: 'np-panel' }, h('header', {}, h('h3', { text: 'Queue' }), edit), rows));
+        rows.scrollTop = scroll;
+      }
+    };
+    const onQueue = () => { if (view === 'queue') paintStage(); };
+
+    dlg.append(iconBtn('close', 'Close', () => dlg.close(), 'np-screen-close'), art,
+      h('div', { class: 'np-screen-side' }, info, controls, h('div', { class: 'np-tools' }, volume, lyrics, queue)));
+    const paint = () => {
+      const s = p.current;
+      paintStage();
+      info.replaceChildren(...(s ? [h('h2', { text: s.title }),
+        h('div', { class: 'muted' }, s.artistId ? link(artistHref(s.artistId), s.artist) : s.artist,
+          s.album ? [' · ', s.albumId ? link(albumHref(s.albumId), s.album) : s.album] : null),
+        starButton(s, 'song')] : [h('h2', { text: 'Nothing is playing' })]));
+    };
+    // a link to the page already open changes no address, so close on the click itself
+    info.addEventListener('click', (e) => { if (e.target.closest('a')) dlg.close(); });
+    dlg.addEventListener('close', () => {
+      p.removeEventListener('track', paint);
+      p.removeEventListener('queue', onQueue);
+      p.removeEventListener('volume', paintLevel);
+      np.after(controls);
+      dlg.remove();
+      paintTrack(); // the heart may have changed
+      renderDrawer();
+    });
+    p.addEventListener('track', paint);
+    p.addEventListener('queue', onQueue);
+    p.addEventListener('volume', paintLevel);
+    paint();
+    paintLevel();
+    document.body.append(dlg);
+    dlg.showModal();
+    playBtn.focus(); // so Space plays and pauses
+  }
+  app.openPlayer = openScreen;
+
   return h('footer', { class: 'player' },
     h('div', { class: 'bar-art', 'aria-hidden': 'true' }, h('i', { class: 'tl' }), h('i', { class: 'tl b' }), h('i', { class: 'br' }), h('i', { class: 'br b' })),
     np,
-    h('div', { class: 'controls' },
-      h('div', { class: 'btns' }, shuffleBtn, iconBtn('prev', 'Previous', () => p.prev()), playBtn,
-        iconBtn('next', 'Next', () => p.next()), repeatBtn),
-      h('div', { class: 'progress' }, cur, seek, total)),
+    controls,
     h('div', { class: 'extras' }, lyricsBtn, queueBtn, muteBtn, vol));
 }
 
@@ -421,29 +531,31 @@ function renderDrawer() {
     if (cur) setTimeout(() => cur.scrollIntoView({ block: 'center' }), 0);
   } else {
     d.replaceChildren(h('header', {}, h('h3', { text: 'Lyrics' }), h('span', { class: 'spacer' }), close), body);
-    const s = p.current;
-    lyricLines = [];
-    if (!s) { body.append(h('div', { class: 'empty', text: 'Nothing is playing.' })); return; }
-    const box = h('div', { class: 'lyrics', text: 'Loading…' });
-    body.append(box);
-    const forId = s.id;
-    sub('getLyricsBySongId', { id: s.id }).then((r) => {
-      if (!p.current || p.current.id !== forId) return;
-      const lyr = list(r.lyricsList && r.lyricsList.structuredLyrics)[0];
-      if (!lyr) { box.textContent = 'No lyrics in this file.'; return; }
-      box.replaceChildren();
-      for (const ln of list(lyr.line)) {
-        const el = h('div', { class: 'ln', text: ln.value || ' ' });
-        if (lyr.synced) lyricLines.push({ start: ln.start / 1000, el });
-        box.append(el);
-      }
-      if (!lyr.synced) box.querySelectorAll('.ln').forEach((x) => x.classList.add('on'));
-    }).catch(() => { box.textContent = 'Could not load lyrics.'; });
+    body.append(lyricsBox(p.current));
   }
 }
 
+function lyricsBox(s) {
+  const lines = []; // only the newest view is highlighted
+  lyricLines = lines;
+  if (!s) return h('div', { class: 'empty', text: 'Nothing is playing.' });
+  const box = h('div', { class: 'lyrics', text: 'Loading…' });
+  sub('getLyricsBySongId', { id: s.id }).then((r) => {
+    const lyr = list(r.lyricsList && r.lyricsList.structuredLyrics)[0];
+    if (!lyr) { box.textContent = 'No lyrics in this file.'; return; }
+    box.replaceChildren();
+    for (const ln of list(lyr.line)) {
+      const el = h('div', { class: 'ln', text: ln.value || ' ' });
+      if (lyr.synced) lines.push({ start: ln.start / 1000, el });
+      box.append(el);
+    }
+    if (!lyr.synced) box.querySelectorAll('.ln').forEach((x) => x.classList.add('on'));
+  }).catch(() => { box.textContent = 'Could not load lyrics.'; });
+  return box;
+}
+
 function highlightLyrics() {
-  if (drawerMode !== 'lyrics' || !lyricLines.length) return;
+  if (!lyricLines.length || (drawerMode !== 'lyrics' && !document.querySelector('.np-screen'))) return;
   const t = app.player.time;
   let active = -1;
   lyricLines.forEach((l, i) => { if (l.start <= t + 0.2) active = i; });
@@ -476,11 +588,13 @@ function start(me) {
   if (!app.player.queue.length) app.player.restore();
 }
 
-window.addEventListener('hashchange', () => { if (app.me) route(); });
+const closeScreen = () => document.querySelector('.np-screen')?.close();
+window.addEventListener('hashchange', () => { closeScreen(); if (app.me) route(); });
 window.addEventListener('resize', () => glides.forEach((update) => update()));
 window.addEventListener('zvuk:logout', () => {
   if (!app.me) return;
   app.me = null;
+  closeScreen();
   if (app.player) app.player.audio.pause();
   loginScreen('Your session ended. Please log in again.');
 });

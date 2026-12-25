@@ -1,4 +1,4 @@
-// One sort control for every list page, plus sorting for lists that are already fully loaded.
+// Sorting: a menu for grids and card lists, column names for tables, plus sorting loaded lists.
 // The Songs, Albums and Artists sorts are done by the server (webapi.py), with the same keys.
 import { h, icon, fmtDate, fmtSize, plural } from './ui.js';
 
@@ -68,6 +68,34 @@ export function sortItems(items, field, dir) {
   });
 }
 
+/** What a click on a column name does: descending, then ascending, then no sort. */
+export function nextSort(key, dir, clicked) {
+  if (key !== clicked) return [clicked, 'desc'];
+  return dir === 'desc' ? [clicked, 'asc'] : ['', ''];
+}
+
+/**
+ * A table header whose column names sort. state: { key, dir, set(key, dir) }.
+ * Each column is [key, name, shown instead of the name].
+ */
+export function sortTh(state, attrs, ...columns) {
+  if (!state) return h('th', attrs, columns[0][2] || columns[0][1]);
+  const active = columns.find(([k]) => k && k === state.key);
+  return h('th', { ...attrs, 'aria-sort': active ? (state.dir === 'desc' ? 'descending' : 'ascending') : null },
+    columns.map(([k, name, shown]) => (k ? h('button', {
+      class: `th-sort${k === state.key ? ' on' : ''}`, type: 'button', title: `Sort by ${name}`, 'aria-label': `Sort by ${name}`,
+      onclick: () => state.set(...nextSort(state.key, state.dir, k)),
+    }, shown || name, k === state.key ? icon(state.dir === 'desc' ? 'down' : 'up') : null) : shown || name)));
+}
+
+const fold = (t) => String(t ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase();
+
+/** Every word of the query is in one of the values; accents and case don't matter. */
+export function matches(query, ...values) {
+  const hay = fold(values.join(' '));
+  return fold(query).split(/\s+/).every((w) => hay.includes(w));
+}
+
 /** Sort menu and direction button. onChange(key, dir). A key of '' is the list's own order. */
 export function sortControl(fields, key, dir, onChange) {
   const select = h('select', { class: 'input sort-select', 'aria-label': 'Sort' },
@@ -103,17 +131,25 @@ export function sorter(fields, own, draw, store = '') {
   let [key, dir] = store ? (localStorage.getItem(`zvuk.sort.${store}`) || '').split(':') : [''];
   if (!all.some((f) => f[0] === key)) key = '';
   if (dir !== 'desc') dir = 'asc';
-  const control = sortControl(all, key || '', dir, (k, d) => {
+  let rank = new Map(); // random order: one number per item, new on every click
+  const set = (k, d) => {
     key = k;
-    dir = d;
-    if (store) localStorage.setItem(`zvuk.sort.${store}`, `${k}:${d}`);
+    dir = d || 'asc';
+    if (k === 'random') rank = new Map();
+    if (store) localStorage.setItem(`zvuk.sort.${store}`, k === 'random' ? '' : `${k}:${d}`);
     draw();
-  });
+  };
+  const at = (item) => {
+    if (!rank.has(item)) rank.set(item, Math.random());
+    return rank.get(item);
+  };
   return {
-    control,
+    control: sortControl(all, key || '', dir, set),
     get key() { return key; },
     get field() { return fields.find((f) => f[0] === key); },
-    apply: (items) => sortItems(items, fields.find((f) => f[0] === key), dir),
+    get table() { return { fields, key, dir, set }; },
+    apply: (items) => (key === 'random' ? items.slice().sort((a, b) => at(a) - at(b))
+      : sortItems(items, fields.find((f) => f[0] === key), dir)),
   };
 }
 

@@ -5,7 +5,7 @@ import {
   secretBox, statusBadge, STATUS,
 } from './ui.js';
 import { app, empty } from './components.js';
-import { sortedList } from './sort.js';
+import { sortedList, sortTh } from './sort.js';
 import { FIELDS, tagForm } from './tagform.js';
 
 const AUDIO_ACCEPT = '.mp3,.flac,.m4a,.ogg,.oga,.opus,.wav,.zip';
@@ -408,14 +408,15 @@ async function reviewHistory() {
     ['file', 'File', 'asc', (u) => u.finalPath || u.originalName],
     ['user', 'Uploader', 'asc', (u) => u.user],
     ['result', 'Result', 'asc', (u) => u.state],
-  ], 'Default order', items, (shown) => h('table', { class: 'table' },
-    h('thead', {}, h('tr', {}, ['File', 'Uploader', 'Result', 'Reviewed'].map((t) => h('th', { text: t })))),
+  ], 'Default order', items, (shown, by) => h('table', { class: 'table' },
+    h('thead', {}, h('tr', {}, [['file', 'File'], ['user', 'Uploader'], ['result', 'Result'], ['reviewed', 'Reviewed']]
+      .map((c) => sortTh(by.table, {}, c)))),
     h('tbody', {}, shown.map((u) => h('tr', {},
       h('td', {}, h('div', { class: 'ellipsis', text: u.finalPath || u.originalName }), h('div', { class: 'faint ellipsis', text: u.originalName })),
       h('td', { text: u.user }),
       h('td', {}, statusBadge(u.state), u.note ? h('div', { class: 'faint', text: u.note }) : null),
       h('td', { class: 'faint', text: `${fmtDate(u.reviewedAt)} · ${u.reviewedBy || ''}` }))))), 'review-history');
-  el.append(h('div', { class: 'sort-row' }, all.control), all.box);
+  el.append(all.box);
   return el;
 }
 
@@ -539,13 +540,14 @@ export async function users() {
     ['name', 'Name', 'asc', (u) => u.name],
     ['seen', 'Last seen', 'desc', (u) => u.lastSeen],
     ['created', 'Created', 'desc', (u) => u.created],
-  ], 'Default order', rows, (shown) => {
+  ], 'Default order', rows, (shown, by) => {
     tbody.replaceChildren(...shown.map((u) => userRows.get(u)), ...inviteRows);
     return h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
-      h('thead', {}, h('tr', {}, ['Username', 'Name', 'Rights', 'Last seen', 'Created', ''].map((t) => h('th', { text: t })))),
+      h('thead', {}, h('tr', {}, [['username', 'Username'], ['name', 'Name'], ['', 'Rights'], ['seen', 'Last seen'], ['created', 'Created'], ['', '']]
+        .map((c) => sortTh(by.table, {}, c)))),
       tbody));
   }, 'users');
-  el.append(h('div', { class: 'sort-row' }, all.control), all.box);
+  el.append(all.box);
   return el;
 }
 

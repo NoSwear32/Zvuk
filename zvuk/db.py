@@ -1,6 +1,7 @@
 """SQLite storage. One connection per thread, WAL mode so the scanner never blocks readers."""
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -237,6 +238,10 @@ _local = threading.local()
 def _open() -> sqlite3.Connection:
     con = sqlite3.connect(config.cfg.db_path, timeout=30, isolation_level=None, check_same_thread=False)
     con.row_factory = sqlite3.Row
+    # a random order that stays put while one seed is paged through
+    con.create_function("shuffle_key", 2,
+                        lambda i, seed: hashlib.blake2b(f"{seed}:{i}".encode(), digest_size=8).digest(),
+                        deterministic=True)
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA synchronous=NORMAL")
     con.execute("PRAGMA foreign_keys=ON")

@@ -1,8 +1,8 @@
 // Reusable pieces: song tables, album/artist cards, star and rating controls, song menus.
 import { sub, api, list, downloadUrl } from './api.js';
 import { h, icon, iconBtn, swapIcon, cover, fmtTime, toast, showError, showMenu, dialog, plural } from './ui.js';
+import { SONG_FIELDS, nextSort, sortTh } from './sort.js';
 import { editSong } from './tagform.js';
-import { SONG_FIELDS } from './sort.js';
 
 // Shared app state (filled in by main.js).
 export const app = { player: null, me: null, playlistsChanged: () => {} };
@@ -155,25 +155,48 @@ function songNote(s, opts, album) {
   return bits.length ? h('div', { class: 't-note' }, bits) : null;
 }
 
+/** Above a sortable table: the sorts that have no column, and the Random button. */
+function sortBar(sort, shown, extra) {
+  const hidden = (width) => window.matchMedia(`(max-width: ${width}px)`).matches;
+  const columns = () => shown.filter((k) => !((k === 'album' || k === extra) && hidden(900)) && !(k === 'source' && hidden(1100)));
+  const others = () => sort.fields.filter((f) => !columns().includes(f[0]));
+  const arrow = sort.dir === 'desc' ? 'down' : 'up';
+  const current = others().find((f) => f[0] === sort.key);
+  const more = h('button', { class: `btn small${current ? ' on' : ''}`, type: 'button' },
+    current ? [`Sorted by ${current[1]}`, icon(arrow)] : 'More sorts');
+  more.addEventListener('click', (e) => showMenu(e, [
+    sort.key ? { label: 'Original order', action: () => sort.set('', '') } : null,
+    ...others().map(([key, label]) => ({
+      label, icon: key === sort.key ? arrow : null, action: () => sort.set(...nextSort(sort.key, sort.dir, key)),
+    })),
+  ]));
+  return h('div', { class: 'sort-row' }, more,
+    h('button', { class: `btn small${sort.key === 'random' ? ' on' : ''}`, type: 'button', title: 'Shuffle the list, differently each time', onclick: () => sort.set('random', 'asc') },
+      icon('dice'), 'Random'));
+}
+
 /**
  * opts: { album: show album column, cover: show cover, number: 'track' | 'index',
  *         discs: group by disc, extra: (song) => text, menuExtra: (song, i) => items,
  *         reorder: (from, to) => void,
- *         details: show year, genre, plays… under each title, sorted: the SONG_FIELDS entry sorted by }
+ *         details: show year, genre, plays… under each title, sorted: the SONG_FIELDS entry sorted by,
+ *         playlist: these rows are a playlist,
+ *         sort: { fields, key, dir, set } makes the column names sort, extraSort: the extra column's key }
  */
 export function songTable(songs, opts = {}) {
   songs = list(songs);
   const { album = true, number = 'index' } = opts;
   const table = h('table', { class: 'songs' });
+  const { sort } = opts;
   const head = h('tr', {},
-    h('th', { class: 'c-num', text: '#' }),
+    number === 'track' ? sortTh(sort, { class: 'c-num' }, ['track', 'Track number', '#']) : h('th', { class: 'c-num', text: '#' }),
     opts.cover ? h('th', { class: 'c-cover' }) : null,
-    h('th', { text: 'Title' }),
-    album ? h('th', { class: 'c-album', text: 'Album' }) : null,
-    h('th', { class: 'c-src', text: 'Source' }),
-    opts.extra ? h('th', { class: 'c-extra', text: opts.extraLabel || '' }) : null,
-    h('th', { class: 'c-dur', text: '' }, icon('history')),
-    h('th', { class: 'c-act' }));
+    sortTh(sort, {}, ['title', 'Title'], ...(sort ? [['artist', 'Artist']] : [])),
+    album ? sortTh(sort, { class: 'c-album' }, ['album', 'Album']) : null,
+    sortTh(sort, { class: 'c-src' }, ['source', 'Source']),
+    opts.extra ? sortTh(sort, { class: 'c-extra' }, [opts.extraSort, opts.extraLabel || '']) : null,
+    sortTh(sort, { class: 'c-dur' }, ['duration', 'Duration', icon('history')]),
+    sort ? sortTh(sort, { class: 'c-act' }, ['favorite', 'Favorited', icon('heart')]) : h('th', { class: 'c-act' }));
   table.append(h('thead', {}, head));
   const tbody = h('tbody');
   const multiDisc = opts.discs && new Set(songs.map((s) => s.discNumber || 1)).size > 1;
@@ -184,7 +207,7 @@ export function songTable(songs, opts = {}) {
       lastDisc = s.discNumber || 1;
       tbody.append(h('tr', { class: 'disc' }, h('td', { colspan: cols }, icon('album'), ` Disc ${lastDisc}`)));
     }
-    const play = () => app.player.playList(songs, i);
+    const play = () => app.player.playList(songs, i, { playlist: opts.playlist });
     const row = h('tr', { class: 'song', dataset: { id: s.id, i: String(i) } },
       h('td', { class: 'c-num' },
         h('span', { class: 'n', text: number === 'track' ? (s.track || '') : i + 1 }),
@@ -211,7 +234,9 @@ export function songTable(songs, opts = {}) {
   });
   table.append(tbody);
   markPlaying(table);
-  return table;
+  if (!sort) return table;
+  const shown = ['title', 'artist', 'source', 'duration', 'favorite', album && 'album', number === 'track' && 'track', opts.extraSort];
+  return h('div', {}, sortBar(sort, shown, opts.extraSort), table);
 }
 
 /** Where a song came from: the account that uploaded it, or Zvuk for everything else. */

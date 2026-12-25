@@ -22,6 +22,7 @@ export class Player extends EventTarget {
     this.queue = [];
     this.index = -1;
     this.original = null; // queue order before shuffle
+    this.fromPlaylist = localStorage.getItem('zvuk.fromPlaylist') === '1'; // changes what queue editing does
     this.shuffle = localStorage.getItem('zvuk.shuffle') === '1';
     this.repeat = localStorage.getItem('zvuk.repeat') || 'off';
     this.quality = localStorage.getItem('zvuk.quality') || 'raw';
@@ -117,9 +118,11 @@ export class Player extends EventTarget {
   }
 
   // ---------------------------------------------------------------- queue operations
-  playList(songs, start = 0, { shuffle = null } = {}) {
+  playList(songs, start = 0, { shuffle = null, playlist = false } = {}) {
     songs = list(songs).slice();
     if (!songs.length) return;
+    this.fromPlaylist = playlist;
+    localStorage.setItem('zvuk.fromPlaylist', playlist ? '1' : '0');
     if (shuffle !== null) this.setShuffleFlag(shuffle);
     if (this.shuffle) {
       const first = shuffle === true ? songs[Math.floor(Math.random() * songs.length)] : songs[start];
@@ -186,6 +189,16 @@ export class Player extends EventTarget {
     const [item] = this.queue.splice(from, 1);
     this.queue.splice(Math.max(0, Math.min(to, this.queue.length)), 0, item);
     this.index = this.queue.indexOf(cur);
+    this.emit('queue');
+    this.saveSoon();
+  }
+
+  /** Queue editing for playlists: out of the way, to the last place. */
+  toEnd(i) {
+    if (i !== this.index) { this.move(i, this.queue.length - 1); return; }
+    const wasPlaying = this.playing;
+    this.queue.push(...this.queue.splice(i, 1));
+    this.load(i, wasPlaying); // the next song slid into this place
     this.emit('queue');
     this.saveSoon();
   }
@@ -298,7 +311,10 @@ export class Player extends EventTarget {
     if (this.audio.volume > 0) this.audio.muted = false;
   }
 
-  toggleMute() { this.audio.muted = !this.audio.muted; }
+  toggleMute() {
+    if (!this.audio.muted && this.audio.volume === 0) { this.audio.volume = 0.5; return; } // slid to zero: bring it back
+    this.audio.muted = !this.audio.muted;
+  }
 
   setQuality(q) {
     this.quality = q;
