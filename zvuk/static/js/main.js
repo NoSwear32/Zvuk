@@ -4,6 +4,7 @@ import { h, icon, iconBtn, modeIcon, swapIcon, cover, fmtTime, showError, deboun
 import { app, link, albumHref, artistHref, starButton, markPlaying, addToPlaylist, songMenu } from './components.js';
 import { Player } from './player.js';
 import { queueList } from './queue.js';
+import { backdrop } from './backdrop.js';
 import * as V from './views.js';
 import * as A from './admin.js';
 
@@ -399,6 +400,7 @@ function playerBar(p) {
     const dlg = h('dialog', { class: 'np-screen', 'aria-label': 'Now playing' });
     let view = null; // what stands where the disc is: null (the disc), 'lyrics' or 'queue'
     let editing = false;
+    const bg = backdrop();
 
     // volume: the slider slides out beside the button; the button mutes
     const level = h('input', { type: 'range', min: 0, max: 100, 'aria-label': 'Volume' });
@@ -447,11 +449,12 @@ function playerBar(p) {
     };
     const onQueue = () => { if (view === 'queue') paintStage(); };
 
-    dlg.append(iconBtn('close', 'Close', () => dlg.close(), 'np-screen-close'), art,
+    dlg.append(bg.el, iconBtn('close', 'Close', () => dlg.close(), 'np-screen-close'), art,
       h('div', { class: 'np-screen-side' }, info, controls, h('div', { class: 'np-tools' }, volume, lyrics, queue)));
     const paint = () => {
       const s = p.current;
       paintStage();
+      bg.paint(s);
       info.replaceChildren(...(s ? [h('h2', { text: s.title }),
         h('div', { class: 'muted' }, s.artistId ? link(artistHref(s.artistId), s.artist) : s.artist,
           s.album ? [' · ', s.albumId ? link(albumHref(s.albumId), s.album) : s.album] : null),

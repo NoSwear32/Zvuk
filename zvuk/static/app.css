@@ -801,3 +801,25 @@ svg.fx .one { stroke: var(--accent); opacity: 0; scale: .6; transform-box: fill-
 .q-list.editing .q-item:nth-child(even) .t { animation-delay: -.26s; }
 @keyframes q-wave { from { translate: -1.5px 0; } to { translate: 1.5px 0; } }
 @media (prefers-reduced-motion: reduce) { .q-list.editing .t { animation: none; } .np-vol input[type=range] { transition: none; } }
+
+/* player screen background: three soft lights in the album art's colours, drifting while music plays */
+@property --c1 { syntax: '<color>'; inherits: true; initial-value: #40E0D0; }
+@property --c2 { syntax: '<color>'; inherits: true; initial-value: #8D199A; }
+@property --c3 { syntax: '<color>'; inherits: true; initial-value: #E83CFF; }
+.np-bg { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; opacity: .5;
+  transition: --c1 1.2s, --c2 1.2s, --c3 1.2s; }
+.np-bg i { position: absolute; width: 110vmax; height: 110vmax; border-radius: 50%;
+  animation: drift 19s ease-in-out infinite alternate paused; }
+.np-bg i:nth-child(1) { left: -50vmax; top: -55vmax; background: radial-gradient(closest-side, var(--c1), transparent); }
+.np-bg i:nth-child(2) { right: -55vmax; top: -20vmax; background: radial-gradient(closest-side, var(--c2), transparent);
+  animation-duration: 23s; animation-delay: -8s; }
+.np-bg i:nth-child(3) { left: -10vmax; bottom: -65vmax; background: radial-gradient(closest-side, var(--c3), transparent);
+  animation-duration: 29s; animation-delay: -15s; }
+body.is-playing .np-bg i { animation-play-state: running; }
+@keyframes drift { 0% { transform: translate(0, 0) scale(1); } 50% { transform: translate(22vmax, 14vmax) scale(1.25); }
+  100% { transform: translate(-6vmax, 24vmax) scale(.85); } }
+@media (prefers-reduced-motion: reduce) { .np-bg i { animation: none; } .np-bg { transition: none; } }
+/* keep words readable over the colours */
+.np-screen-info, .np-screen .progress { text-shadow: 0 1px 3px rgba(0, 0, 0, .8); }
+.np-screen-info .muted { color: var(--text); opacity: .85; }
+.np-panel { background: rgba(12, 13, 18, .6); border-radius: 16px; padding: 10px 6px; }
