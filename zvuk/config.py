@@ -42,6 +42,7 @@ class Settings:
     ffmpeg: str = "ffmpeg"
     session_days: int = 30
     log_level: str = "info"
+    app_key: str = ""  # lets the owner's build machine upload the Android app; empty = uploading is off
 
     @property
     def db_path(self) -> Path:
@@ -69,6 +70,7 @@ def from_env() -> Settings:
         ffmpeg=_str("ZVUK_FFMPEG", "ffmpeg"),
         session_days=_int("ZVUK_SESSION_DAYS", 30),
         log_level=_str("ZVUK_LOG_LEVEL", "info").lower(),
+        app_key=_str("ZVUK_APP_KEY", ""),
     )
 
 

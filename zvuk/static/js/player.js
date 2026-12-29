@@ -29,6 +29,9 @@ export class Player extends EventTarget {
     this.offset = 0;
     this.transcoding = false;
     this.errors = 0;
+    this.loads = 0; // counts load() calls, so late events can tell they are old
+    this.autoplay = false;
+    this.seekOnce = null; // waiting to jump to a saved position
     this.track = { listened: 0, last: 0, scrobbled: false, announced: false, startedAt: 0 };
     const vol = Number(localStorage.getItem('zvuk.volume'));
     this.audio.volume = Number.isFinite(vol) && localStorage.getItem('zvuk.volume') !== null ? vol : 0.8;
@@ -95,14 +98,17 @@ export class Player extends EventTarget {
   load(index, autoplay = true, startAt = 0) {
     if (index < 0 || index >= this.queue.length) return;
     this.index = index;
+    this.loads++;
+    this.autoplay = autoplay;
+    this.dropPendingSeek();
     const song = this.current;
     const { url, converting } = this.source(song, startAt);
     this.transcoding = converting;
     this.offset = converting ? Math.floor(startAt) : 0;
     this.audio.src = url;
     if (!converting && startAt > 0) {
-      const seekOnce = () => { this.audio.currentTime = startAt; };
-      this.audio.addEventListener('loadedmetadata', seekOnce, { once: true });
+      this.seekOnce = () => { this.audio.currentTime = startAt; };
+      this.audio.addEventListener('loadedmetadata', this.seekOnce, { once: true });
     }
     this.track = { listened: 0, last: 0, scrobbled: false, announced: false, startedAt: Date.now() };
     if (autoplay) {
@@ -115,6 +121,11 @@ export class Player extends EventTarget {
     this.emit('time');
     this.updateMediaSession();
     this.saveSoon();
+  }
+
+  dropPendingSeek() {
+    if (this.seekOnce) this.audio.removeEventListener('loadedmetadata', this.seekOnce);
+    this.seekOnce = null;
   }
 
   // ---------------------------------------------------------------- queue operations
@@ -143,6 +154,7 @@ export class Player extends EventTarget {
     songs = list(songs);
     if (!songs.length) return;
     if (!this.current) { this.playList(songs); return; }
+    songs = this.ownCopies(songs);
     this.queue.splice(this.index + 1, 0, ...songs);
     if (this.original) {
       const pos = this.original.indexOf(this.current);
@@ -157,11 +169,22 @@ export class Player extends EventTarget {
     songs = list(songs);
     if (!songs.length) return;
     if (!this.current) { this.playList(songs); return; }
+    songs = this.ownCopies(songs);
     this.queue.push(...songs);
     if (this.original) this.original.push(...songs);
     this.emit('queue');
     this.saveSoon();
     toast(songs.length === 1 ? 'Added to queue' : `${songs.length} songs added to queue`);
+  }
+
+  /** Each queue row is its own object, so a song queued twice is still found by its row. */
+  ownCopies(songs) {
+    const taken = new Set(this.queue);
+    return songs.map((s) => {
+      const own = taken.has(s) ? { ...s } : s;
+      taken.add(own);
+      return own;
+    });
   }
 
   jump(i) { this.load(i); }
@@ -211,7 +234,22 @@ export class Player extends EventTarget {
     this.saveSoon();
   }
 
+  /** Empty the player without touching the saved queue: someone else is now logged in. */
+  forget() {
+    this.savedEmpty = true;
+    this.loads++;
+    this.dropPendingSeek();
+    this.queue = []; // first, so nothing that reacts to the pause can save the old queue
+    this.index = -1;
+    this.original = null;
+    this.fromPlaylist = false;
+    this.audio.pause();
+    this.audio.removeAttribute('src');
+    this.audio.load();
+  }
+
   stop() {
+    this.dropPendingSeek();
     this.audio.pause();
     this.audio.removeAttribute('src');
     this.audio.load();
@@ -277,6 +315,7 @@ export class Player extends EventTarget {
   setShuffleFlag(on) {
     this.shuffle = on;
     localStorage.setItem('zvuk.shuffle', on ? '1' : '0');
+    this.emit('modes');
   }
 
   toggleShuffle() {
@@ -297,7 +336,6 @@ export class Player extends EventTarget {
       this.emit('queue');
       this.saveSoon();
     }
-    this.emit('modes');
   }
 
   cycleRepeat() {
@@ -371,8 +409,11 @@ export class Player extends EventTarget {
     if (!this.current || !this.audio.getAttribute('src')) return;
     this.errors++;
     toast(`Cannot play “${this.current.title}”`, true);
-    if (this.errors < 3 && this.index < this.queue.length - 1) setTimeout(() => this.next(false), 800);
-    else this.emit('state');
+    const failed = this.loads;
+    // skip ahead only if it was meant to play, and only if nothing else was picked meanwhile
+    if (this.autoplay && this.errors < 3 && this.index < this.queue.length - 1) {
+      setTimeout(() => { if (this.loads === failed) this.next(false); }, 800);
+    } else this.emit('state');
   }
 
   // ---------------------------------------------------------------- media keys / lock screen
@@ -380,8 +421,8 @@ export class Player extends EventTarget {
     if (!('mediaSession' in navigator)) return;
     const ms = navigator.mediaSession;
     const set = (action, fn) => { try { ms.setActionHandler(action, fn); } catch (e) { /* unsupported */ } };
-    set('play', () => this.toggle());
-    set('pause', () => this.toggle());
+    set('play', () => { if (this.audio.paused) this.toggle(); });
+    set('pause', () => this.audio.pause()); // headphones coming out must never start the music
     set('previoustrack', () => this.prev());
     set('nexttrack', () => this.next());
     set('seekto', (d) => this.seek(d.seekTime));
@@ -416,8 +457,10 @@ export class Player extends EventTarget {
   }
 
   async restore() {
+    const { me } = this;
     try {
       const pq = (await sub('getPlayQueue')).playQueue || {};
+      if (this.queue.length || this.me !== me) return; // something was picked, or someone else logged in
       const entries = list(pq.entry);
       if (!entries.length) return;
       this.queue = entries;

@@ -1,6 +1,7 @@
 """JSON API under /api for the web player: login, account, admin pages, uploads and listening stats."""
 from __future__ import annotations
 
+import hmac
 import json
 import re
 import uuid
@@ -10,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse
 
-from . import auth, config, covers, db, library, media, uploads
+from . import apprelease, auth, config, covers, db, library, media, uploads
 from .config import VERSION
 from .scanner import scanner
 from .subsonic import client_ip
@@ -360,7 +361,10 @@ async def edit_track(track_id: str, request: Request, user=Depends(admin_user)):
     data = await _json(request)
 
     def work():
-        values = uploads.clean_tags(data.get("tags") or {})
+        try:
+            values = uploads.clean_tags(data.get("tags"))
+        except uploads.UploadError as e:
+            raise _upload_error(e)
         missing = [k for k in uploads.REQUIRED if not values[k]]
         if missing:
             raise HTTPException(400, f"Please fill in: {', '.join(missing)}")
@@ -519,7 +523,7 @@ async def upload_update(upload_id: str, request: Request, user=Depends(admin_use
 
     def work():
         try:
-            return uploads.update_tags(upload_id, data.get("tags") or {})
+            return uploads.update_tags(upload_id, data.get("tags"))
         except uploads.UploadError as e:
             raise _upload_error(e)
     return await run_in_threadpool(work)
@@ -569,6 +573,55 @@ def upload_withdraw(upload_id: str, user=Depends(current_user)):
     except uploads.UploadError as e:
         raise _upload_error(e)
     return {"ok": True}
+
+
+# ---------------------------------------------------------------- the Android app
+# Reading is public: the download is offered before signing in, and the app holds no secrets.
+@router.get("/app")
+def app_release():
+    have = apprelease.current()
+    if not have:
+        raise HTTPException(404, "No app has been uploaded")
+    return {"versionCode": have[0], "versionName": have[1], "size": have[2].stat().st_size}
+
+
+@router.get("/app/download")
+def app_download():
+    have = apprelease.current()
+    if not have:
+        raise HTTPException(404, "No app has been uploaded")
+    return FileResponse(have[2], media_type="application/vnd.android.package-archive", filename=f"zvuk-{have[1]}.apk")
+
+
+@router.put("/app")
+async def app_upload(request: Request, versionCode: int, versionName: str):
+    """Only the upload key opens this; it opens nothing else. No cookie counts here, so no CSRF."""
+    expected = config.cfg.app_key
+    if len(expected) < 32:
+        raise HTTPException(404, "Uploading the app is turned off")
+    ip = client_ip(request)
+    if auth.ip_limiter.blocked(ip):
+        raise HTTPException(429, "Too many failed attempts. Try again in 15 minutes.")
+    if not hmac.compare_digest(request.headers.get("x-zvuk-app-key", "").encode(), expected.encode()):
+        auth.ip_limiter.fail(ip)
+        raise HTTPException(403, "Wrong upload key")
+    tmp = apprelease.folder() / f"upload-{uuid.uuid4().hex}.tmp"
+    try:
+        apprelease.check_version(versionCode, versionName)
+        apprelease.folder().mkdir(parents=True, exist_ok=True)
+        written = 0
+        with open(tmp, "wb") as fh:
+            async for chunk in request.stream():
+                written += len(chunk)
+                if written > apprelease.MAX_BYTES:
+                    raise apprelease.ReleaseError("The file is larger than 100 MB", 413)
+                fh.write(chunk)
+        await run_in_threadpool(apprelease.publish, tmp, versionCode, versionName)
+    except apprelease.ReleaseError as e:
+        raise HTTPException(e.status, str(e))
+    finally:
+        tmp.unlink(missing_ok=True)
+    return app_release()
 
 
 @router.get("/years")
@@ -649,10 +702,13 @@ async def add_suggestion(request: Request, user=Depends(suggester)):
         raise HTTPException(400, "The title is required")
     values = (user["id"], user["username"], " ".join(str(data.get("artist") or "").split())[:200], title[:200],
               _clean_url(str(data.get("url") or "")), str(data.get("comment") or "").strip()[:1000], now())
-    con = db.get()
-    sid = con.execute("INSERT INTO suggestions(user_id, username, artist, title, url, comment, created_at) "
-                      "VALUES (?,?,?,?,?,?,?)", values).lastrowid
-    return _suggestion_row(con.execute("SELECT * FROM suggestions WHERE id=?", (sid,)).fetchone())
+
+    def work():
+        con = db.get()
+        sid = con.execute("INSERT INTO suggestions(user_id, username, artist, title, url, comment, created_at) "
+                          "VALUES (?,?,?,?,?,?,?)", values).lastrowid
+        return _suggestion_row(con.execute("SELECT * FROM suggestions WHERE id=?", (sid,)).fetchone())
+    return await run_in_threadpool(work)
 
 
 @router.patch("/suggestions/{suggestion_id}")
@@ -661,12 +717,15 @@ async def review_suggestion(suggestion_id: int, request: Request, user=Depends(a
     status = data.get("status")
     if status not in SUGGESTION_STATUSES:
         raise HTTPException(400, "Status must be one of: " + ", ".join(SUGGESTION_STATUSES))
-    con = db.get()
-    cur = con.execute("UPDATE suggestions SET status=?, reviewed_at=?, reviewed_by=? WHERE id=?",
-                      (status, now(), user["username"], suggestion_id))
-    if not cur.rowcount:
-        raise HTTPException(404, "Suggestion not found")
-    return _suggestion_row(con.execute("SELECT * FROM suggestions WHERE id=?", (suggestion_id,)).fetchone())
+
+    def work():
+        con = db.get()
+        cur = con.execute("UPDATE suggestions SET status=?, reviewed_at=?, reviewed_by=? WHERE id=?",
+                          (status, now(), user["username"], suggestion_id))
+        if not cur.rowcount:
+            raise HTTPException(404, "Suggestion not found")
+        return _suggestion_row(con.execute("SELECT * FROM suggestions WHERE id=?", (suggestion_id,)).fetchone())
+    return await run_in_threadpool(work)
 
 
 @router.delete("/suggestions/{suggestion_id}")
@@ -686,8 +745,10 @@ def dashboard(user=Depends(current_user)):
     totals = con.execute(
         "SELECT COUNT(*) AS plays, COALESCE(SUM(t.duration), 0) AS secs FROM plays p "
         "JOIN tracks t ON t.id = p.track_id WHERE p.user_id=?", (uid,)).fetchone()
-    favorites = con.execute("SELECT COUNT(*) FROM annotations WHERE user_id=? AND starred_at IS NOT NULL",
-                            (uid,)).fetchone()[0]
+    favorites = con.execute(  # as the Favorites page: songs, albums and artists still in the library
+        "SELECT COUNT(*) FROM annotations WHERE user_id=? AND starred_at IS NOT NULL AND item_id IN "
+        "(SELECT id FROM tracks UNION ALL SELECT id FROM albums UNION ALL SELECT id FROM artists)",
+        (uid,)).fetchone()[0]
     top = con.execute(
         "SELECT t.artist_id AS id, t.artist AS name, COUNT(*) AS n FROM plays p JOIN tracks t ON t.id = p.track_id "
         "WHERE p.user_id=? AND p.played_at >= ? GROUP BY t.artist_id ORDER BY n DESC LIMIT 1",

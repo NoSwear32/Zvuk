@@ -78,6 +78,11 @@ def create_app(settings: config.Settings | None = None, start_scanner: bool = Tr
     app.include_router(subsonic.router)
     app.include_router(webapi.router)
 
+    @app.exception_handler(OverflowError)  # a number too big for the database
+    @app.exception_handler(UnicodeEncodeError)  # half of a surrogate pair in a JSON string
+    def impossible_value(request, exc):
+        return JSONResponse({"detail": "Invalid value"}, status_code=400)
+
     index_html = (STATIC / "index.html").read_text("utf-8").replace("{{VERSION}}", VERSION)
 
     @app.get("/", include_in_schema=False)

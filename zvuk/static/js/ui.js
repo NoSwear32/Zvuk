@@ -210,8 +210,10 @@ let toastBox;
 export function toast(message, bad = false) {
   if (!toastBox) {
     toastBox = h('div', { class: 'toasts', role: 'status', 'aria-live': 'polite' });
-    document.body.append(toastBox);
   }
+  // a modal <dialog> (the player screen) covers everything outside itself
+  const host = document.querySelector('dialog[open]') || document.body;
+  if (toastBox.parentNode !== host) host.append(toastBox);
   const t = h('div', { class: `toast${bad ? ' bad' : ''}`, text: message });
   toastBox.append(t);
   setTimeout(() => t.remove(), bad ? 5000 : 2600);
@@ -247,11 +249,14 @@ export function dialog(title, body, buttons = [], { wide = false, onOpen = null 
     const form = h('form', { class: `dialog${wide ? ' wide' : ''}`, role: 'dialog', 'aria-modal': 'true' },
       h('h3', { text: title }), body, actions);
     const submitBtn = buttons.find((b) => b.submit);
+    let busy = false; // a second Enter or click must not send the same thing twice
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
-      if (!submitBtn) return;
+      if (!submitBtn || busy) return;
       if (submitBtn.action) {
+        busy = true;
         const r = await submitBtn.action();
+        busy = false;
         if (r === false) return;
         close(r === undefined ? submitBtn.value : r);
       } else close(submitBtn.value);

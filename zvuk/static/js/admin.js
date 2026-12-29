@@ -161,12 +161,13 @@ export async function review(_p, q) {
     };
     show(u);
     const save = async () => {
+      if (node.classList.contains('busy')) return; // being accepted or rejected
       saveState.textContent = 'Saving…';
       try {
         const data = await api(`/uploads/${u.id}`, { method: 'PATCH', json: { tags: values() } });
         show(data);
         saveState.textContent = 'Saved';
-      } catch (e) { saveState.textContent = ''; showError(e); }
+      } catch (e) { saveState.textContent = ''; if (!node.classList.contains('busy')) showError(e); }
     };
     const autosave = debounce(save, 700);
     Object.values(inputs).forEach((i) => i.addEventListener('input', () => { saveState.textContent = 'Editing…'; autosave(); }));
@@ -277,7 +278,7 @@ export async function review(_p, q) {
         node.remove();
         toast(`Added: ${res.finalPath}`);
         return true;
-      } catch (e) { node.classList.remove('busy'); showError(e); return false; } finally { refreshBar(); afterChange(); }
+      } catch (e) { node.classList.remove('busy'); showError(e); save(); return false; } finally { refreshBar(); afterChange(); }
     };
     card.reject = async (note) => {
       node.classList.add('busy');
@@ -286,7 +287,7 @@ export async function review(_p, q) {
         await api(`/uploads/${u.id}/reject`, { method: 'POST', json: { note } });
         node.remove();
         return true;
-      } catch (e) { node.classList.remove('busy'); showError(e); return false; } finally { refreshBar(); afterChange(); }
+      } catch (e) { node.classList.remove('busy'); showError(e); save(); return false; } finally { refreshBar(); afterChange(); }
     };
     node.append(check, h('div', {}, coverBox, coverInput, removeArt),
       h('div', { class: 'review-body' },

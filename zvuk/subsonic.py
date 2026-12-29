@@ -68,6 +68,7 @@ class Ctx:
             v = int(raw) if raw not in (None, "") else default
         except ValueError:
             raise SubsonicError(0, f"Parameter {name} must be a number")
+        v = max(-2**62, min(v, 2**62))  # anything bigger does not fit in the database
         if lo is not None:
             v = max(lo, v)
         if hi is not None:
@@ -674,11 +675,13 @@ def update_playlist(ctx):
             con.execute("UPDATE playlists SET comment=? WHERE id=?", (ctx.get("comment")[:1000], pid))
         if ctx.get("public") is not None:
             con.execute("UPDATE playlists SET public=? WHERE id=?", (int(ctx.bool("public")), pid))
-        remove = {int(i) for i in ctx.all("songIndexToRemove") if i.isdigit()}
+        remove = {int(i) for i in ctx.all("songIndexToRemove") if i.isdecimal() and len(i) < 10}
         add = ctx.all("songIdToAdd")
         if remove or add:
             current = [r[0] for r in con.execute(
-                "SELECT track_id FROM playlist_tracks WHERE playlist_id=? ORDER BY position", (pid,))]
+                # only songs still in the library: the indexes to remove are positions in what getPlaylist shows
+                "SELECT p.track_id FROM playlist_tracks p JOIN tracks t ON t.id = p.track_id "
+                "WHERE p.playlist_id=? ORDER BY p.position", (pid,))]
             current = [t for i, t in enumerate(current) if i not in remove] + add
             library.set_playlist_tracks(con, pid, current)
         con.execute("UPDATE playlists SET updated_at=? WHERE id=?", (now(), pid))
@@ -737,10 +740,10 @@ def scrobble(ctx):
         with db.transaction(ctx.con):
             for i, item in enumerate(ids[:200]):
                 try:
-                    ts = int(int(times[i]) / 1000) if i < len(times) else now()
+                    ts = int(times[i]) // 1000 if i < len(times) else now()
                 except ValueError:
                     ts = now()
-                library.record_play(ctx.con, ctx.uid, item, min(ts, now()))
+                library.record_play(ctx.con, ctx.uid, item, min(ts, now()) if ts > 0 else now())
     else:
         NOW_PLAYING[ctx.uid] = {"id": ids[0], "time": time.time(), "username": ctx.user["username"],
                                 "player": (ctx.get("c") or "Zvuk")[:60]}
@@ -802,24 +805,28 @@ def get_users(ctx):
 
 
 # ---------------------------------------------------------------- lyrics
-_LRC = re.compile(r"^\s*\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]\s?(.*)$")
+_LRC_TIME = re.compile(r"\s*\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?\]")
 
 
 def _structured(text: str, artist: str, title: str) -> dict:
-    lines, synced = [], True
+    timed, plain, untimed = [], [], False
     for raw in text.splitlines():
-        m = _LRC.match(raw)
-        if m:
+        rest, starts = raw, []
+        while m := _LRC_TIME.match(rest):  # a repeated line carries several times
             frac = m.group(3) or "0"
-            ms = int(m.group(1)) * 60000 + int(m.group(2)) * 1000 + int(frac.ljust(3, "0")[:3])
-            lines.append({"start": ms, "value": m.group(4)})
+            starts.append(int(m.group(1)) * 60000 + int(m.group(2)) * 1000 + int(frac.ljust(3, "0")[:3]))
+            rest = rest[m.end():]
+        if starts:
+            value = rest[1:] if rest[:1].isspace() else rest
+            timed += [{"start": ms, "value": value} for ms in starts]
+            plain.append(value)
         elif re.match(r"^\s*\[[a-z]+:.*\]\s*$", raw, re.I):
             continue  # LRC metadata like [ar:Artist]
         else:
-            synced = False
-            lines.append({"value": raw})
-    if not synced:
-        lines = [{"value": ln["value"]} for ln in lines]
+            untimed = untimed or bool(raw.strip())  # blank lines do not make synced lyrics plain
+            plain.append(raw)
+    synced = bool(timed) and not untimed
+    lines = sorted(timed, key=lambda ln: ln["start"]) if synced else [{"value": v} for v in plain]
     return {"displayArtist": artist, "displayTitle": title, "lang": "xxx", "synced": synced, "line": lines}
 
 

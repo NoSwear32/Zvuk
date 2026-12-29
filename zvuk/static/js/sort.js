@@ -88,7 +88,9 @@ export function sortTh(state, attrs, ...columns) {
     }, shown || name, k === state.key ? icon(state.dir === 'desc' ? 'down' : 'up') : null) : shown || name)));
 }
 
-const fold = (t) => String(t ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase();
+// the letters NFKD leaves whole, spelled as the server's search spells them (util.py)
+const EXTRA = { đ: 'd', ß: 'ss', æ: 'ae', ø: 'o', ł: 'l', œ: 'oe', þ: 'th' };
+const fold = (t) => String(t ?? '').toLowerCase().normalize('NFKD').replace(/\p{M}/gu, '').replace(/[đßæøłœþ]/g, (c) => EXTRA[c]);
 
 /** Every word of the query is in one of the values; accents and case don't matter. */
 export function matches(query, ...values) {

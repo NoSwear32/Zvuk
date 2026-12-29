@@ -5,6 +5,7 @@ import { app, link, albumHref, artistHref, starButton, markPlaying, addToPlaylis
 import { Player } from './player.js';
 import { queueList } from './queue.js';
 import { backdrop } from './backdrop.js';
+import { offerApp } from './appoffer.js';
 import * as V from './views.js';
 import * as A from './admin.js';
 
@@ -142,8 +143,9 @@ function match(path) {
     const params = [];
     let ok = true;
     for (let i = 0; i < pp.length; i++) {
-      if (pp[i].startsWith(':')) params.push(decodeURIComponent(parts[i]));
-      else if (pp[i] !== parts[i]) { ok = false; break; }
+      if (pp[i].startsWith(':')) {
+        try { params.push(decodeURIComponent(parts[i])); } catch (e) { return null; } // a mangled address
+      } else if (pp[i] !== parts[i]) { ok = false; break; }
     }
     if (ok) return { view, params, nav, need };
   }
@@ -228,7 +230,7 @@ function glide(container, cls) {
   };
 }
 async function refreshBadges() {
-  if (!app.me.isAdmin) return;
+  if (!app.me?.isAdmin) return; // the timer also runs on the login screen
   try {
     const lib = await api('/library');
     for (const [id, n] of [['review-badge', lib.pendingUploads], ['suggest-badge', lib.openSuggestions]]) {
@@ -317,6 +319,7 @@ function scrollTitle(t) {
     { transform: end, offset: (3000 + move) / duration }, { transform: end }], { duration, iterations: Infinity });
 }
 const titleWatch = new ResizeObserver(([e]) => scrollTitle(e.target));
+let barListeners; // the player outlives the page, so a new bar takes the old one's listeners off it
 
 function playerBar(p) {
   const np = h('div', { class: 'np' });
@@ -379,12 +382,15 @@ function playerBar(p) {
     paintRange(vol);
     swapIcon(muteBtn, p.audio.muted || p.audio.volume === 0 ? 'mute' : 'volume');
   };
-  p.addEventListener('track', () => { paintTrack(); markPlaying(); renderDrawer(); });
-  p.addEventListener('state', paintState);
-  p.addEventListener('time', () => { paintTime(); highlightLyrics(); });
-  p.addEventListener('modes', paintModes);
-  p.addEventListener('volume', paintVolume);
-  p.addEventListener('queue', () => { if (drawerMode === 'queue') renderDrawer(); });
+  barListeners?.abort();
+  barListeners = new AbortController();
+  const on = (type, fn) => p.addEventListener(type, fn, { signal: barListeners.signal });
+  on('track', () => { paintTrack(); markPlaying(); renderDrawer(); });
+  on('state', paintState);
+  on('time', () => { paintTime(); highlightLyrics(); });
+  on('modes', paintModes);
+  on('volume', paintVolume);
+  on('queue', () => { if (drawerMode === 'queue') renderDrawer(); });
   paintTrack(); paintState(); paintTime(); paintModes(); paintVolume();
 
   const controls = h('div', { class: 'controls' },
@@ -513,7 +519,7 @@ function renderDrawer() {
     p.queue.forEach((s, i) => {
       if (i === p.index) body.append(h('div', { class: 'q-label', text: 'Now playing' }));
       if (i === p.index + 1) body.append(h('div', { class: 'q-label', text: 'Next up' }));
-      const item = h('div', { class: `q-item${i === p.index ? ' current' : ''}`, draggable: 'true', onclick: (e) => { if (!e.target.closest('button')) p.jump(i); } },
+      const item = h('div', { class: `q-item${i === p.index ? ' current' : ''}`, draggable: 'true', dataset: { i: String(i) }, onclick: (e) => { if (!e.target.closest('button')) p.jump(i); } },
         cover(s.coverArt, 80),
         h('div', { class: 'txt' }, h('div', { class: 't ellipsis', text: s.title }), h('div', { class: 'a ellipsis', text: s.artist })),
         h('span', { class: 'faint', text: fmtTime(s.duration) }),
@@ -525,7 +531,9 @@ function renderDrawer() {
       item.addEventListener('drop', (e) => {
         e.preventDefault();
         item.classList.remove('drop-above');
-        const from = Number(e.dataTransfer.getData('text/plain'));
+        const source = body.querySelector('.dragging'); // nothing: a file or some text was dropped here
+        if (!source) return;
+        const from = Number(source.dataset.i);
         p.move(from, from < i ? i - 1 : i);
       });
       body.append(item);
@@ -576,8 +584,10 @@ function start(me) {
   if (!app.player) {
     app.player = new Player(me);
   } else {
+    if (app.player.me.id !== me.id) app.player.forget(); // the last person's queue is not this one's
     app.player.me = me;
   }
+  drawerMode = null; // the drawer is new and closed
   app.refreshBadges = refreshBadges;
   root.className = '';
   root.replaceChildren(h('div', { class: 'layout' }, topbar(), rail(),
@@ -613,6 +623,8 @@ document.addEventListener('keydown', (e) => {
   else if (e.key === 'ArrowLeft' && e.altKey) app.player.seek(app.player.time - 10);
   else if (e.key === '/') { e.preventDefault(); document.getElementById('search-input')?.focus(); }
 });
+
+offerApp();
 
 (async () => {
   try {

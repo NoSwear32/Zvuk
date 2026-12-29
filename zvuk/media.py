@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi.responses import FileResponse, StreamingResponse
 
-from . import config, covers
+from . import config, covers, library
 from .tags import CONTENT_TYPES
 
 log = logging.getLogger("zvuk.media")
@@ -56,7 +56,7 @@ def plan(fmt: str, max_kbps: int, suffix: str, bitrate: int) -> tuple[str, int] 
         kbps = min(max_kbps or default, top)
         if suffix in _SAME[fmt] and (not max_kbps or (bitrate and bitrate <= max_kbps)):
             return None
-        return fmt, max(32, kbps)
+        return fmt, max(48 if fmt == "ogg" else 32, kbps)  # Vorbis cannot encode stereo below that
     if max_kbps and bitrate > max_kbps:
         return "mp3", max(32, min(max_kbps, 320))
     return None
@@ -82,6 +82,8 @@ def transcode(path: Path, fmt: str, kbps: int, offset: int = 0, duration: float 
     args += ["-i", str(path), "-map", "0:a:0", "-vn", "-map_metadata", "-1", "-c:a", codec, "-b:a", f"{kbps}k"]
     if fmt == "opus":
         args += ["-vbr", "on"]
+    elif fmt == "ogg":
+        args += ["-ar", "44100", "-ac", "2"]  # Vorbis refuses many bitrates for mono or low-rate sources
     args += ["-f", container, "pipe:1"]
 
     async def body():
@@ -117,7 +119,10 @@ def download(ctx):
 
 def cover(ctx):
     from .subsonic import not_found
-    out = covers.get(ctx.req("id"), ctx.int("size", 0, 0, 2000))
+    cover_id = ctx.req("id")
+    if cover_id.startswith("pl-") and not library.visible_playlist(ctx.con, cover_id, ctx.uid):
+        raise not_found("Cover")
+    out = covers.get(cover_id, ctx.int("size", 0, 0, 2000))
     if out is None:
         raise not_found("Cover")
     return FileResponse(out, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=86400"})

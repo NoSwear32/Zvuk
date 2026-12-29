@@ -9,6 +9,8 @@ import re
 import shutil
 import uuid
 import zipfile
+import zlib
+from lzma import LZMAError
 from pathlib import Path, PurePosixPath
 
 from . import config, db, online, tags
@@ -221,7 +223,7 @@ def register(path: Path, original_name: str, user, batch_id: str) -> dict:
                     out.unlink(missing_ok=True)
                     errors.append(f"{name}: skipped (too large or upload quota full)")
                     continue
-                except (zipfile.BadZipFile, OSError, RuntimeError, EOFError) as exc:
+                except (zipfile.BadZipFile, zlib.error, LZMAError, OSError, RuntimeError, EOFError) as exc:
                     out.unlink(missing_ok=True)
                     errors.append(f"{name}: skipped ({exc})")
                     continue
@@ -342,10 +344,12 @@ def listing(status: str | None, user_id: int | None, limit: int = 500) -> list[d
 
 # ---------------------------------------------------------------- review actions (admin)
 def clean_tags(values: dict) -> dict:
+    if not isinstance(values, dict):
+        raise UploadError("Tags must be an object")
     out = {}
     for k in tags.TAG_FIELDS:
         v = values.get(k, "")
-        v = "" if v is None else str(v).strip()
+        v = "" if v is None else str(v).encode("utf-8", "replace").decode().strip()  # half a surrogate pair cannot be sent back
         if k in ("track", "disc", "year"):
             v = to_int(v) or ""
         out[k] = v if isinstance(v, int) else v[:300]
@@ -465,9 +469,9 @@ def approve(upload_id: str, reviewer: str, values: dict | None = None, requester
 
 def reject(upload_id: str, reviewer: str, note: str = "") -> dict:
     r = _pending(upload_id)
-    (pending_dir() / r["stored_name"]).unlink(missing_ok=True)
     db.get().execute("UPDATE uploads SET status='rejected', note=?, reviewed_at=?, reviewed_by=? WHERE id=?",
                      ((note or "")[:500], now(), reviewer, upload_id))
+    (pending_dir() / r["stored_name"]).unlink(missing_ok=True)  # only once the rejection is recorded
     log.info("%s rejected %s", reviewer, r["original_name"])
     return get(upload_id)
 

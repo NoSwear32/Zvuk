@@ -5,6 +5,7 @@ import hashlib
 import io
 import logging
 import os
+import uuid
 import warnings
 from pathlib import Path
 
@@ -98,9 +99,12 @@ def render(kind: str, path: str, size: int, cache_key_extra: str = "") -> Path |
                 im = bg
             im.thumbnail((size, size), Image.LANCZOS)
             out.parent.mkdir(parents=True, exist_ok=True)
-            tmp = out.with_suffix(f".{os.getpid()}.tmp")
-            im.convert("RGB").save(tmp, "JPEG", quality=86, optimize=True)
-            os.replace(tmp, out)
+            tmp = out.with_suffix(f".{uuid.uuid4().hex}.tmp")  # requests for one cover can run side by side
+            try:
+                im.convert("RGB").save(tmp, "JPEG", quality=86, optimize=True)
+                os.replace(tmp, out)
+            finally:
+                tmp.unlink(missing_ok=True)
     except Exception as exc:
         log.debug("Cover %s unreadable: %s", path, exc)
         return None

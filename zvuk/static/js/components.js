@@ -37,10 +37,11 @@ export function starButton(item, kind) {
   const btn = iconBtn(item.starred ? 'heart' : 'heartOutline', item.starred ? 'Remove from favorites' : 'Add to favorites',
     async (e) => {
       e.stopPropagation();
-      const on = !item.starred;
+      const on = !btn.classList.contains('starred'); // another heart for this item may have changed it
       try {
         await sub(on ? 'star' : 'unstar', { [param]: item.id });
         item.starred = on ? new Date().toISOString() : undefined;
+        if (kind === 'song') app.player.queue.forEach((s) => { if (s.id === item.id) s.starred = item.starred; });
         swapIcon(btn, on ? 'heart' : 'heartOutline');
         btn.classList.toggle('starred', on);
         btn.title = on ? 'Remove from favorites' : 'Add to favorites';
@@ -260,10 +261,12 @@ function makeDraggable(row, index, onMove, container) {
   row.addEventListener('drop', (e) => {
     e.preventDefault();
     row.classList.remove('drop-above');
-    const from = Number(e.dataTransfer.getData('text/plain'));
+    const source = container.querySelector('.dragging'); // nothing: a file or some text was dropped here
+    if (!source) return;
+    const from = Number(source.dataset.i);
     let to = index;
     if (from < to) to -= 1;
-    if (Number.isInteger(from) && from !== to) onMove(from, to);
+    if (from !== to) onMove(from, to);
   });
 }
 

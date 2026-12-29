@@ -156,6 +156,8 @@ def visible_playlist(con, playlist_id, uid: int) -> sqlite3.Row | None:
         pid = int(str(playlist_id).removeprefix("pl-"))
     except ValueError:
         return None
+    if not 0 < pid < 2**62:
+        return None
     return con.execute(PLAYLIST_SELECT + "WHERE p.id=? AND (p.owner_id=? OR p.public=1)", (pid, uid)).fetchone()
 
 

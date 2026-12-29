@@ -54,15 +54,15 @@ def iso(ts: float | int | None) -> str | None:
 
 
 def to_int(value, default: int = 0) -> int:
-    """'3/12' -> 3, '2019-05-01' -> 2019, garbage -> default."""
+    """'3/12' -> 3, '2019-05-01' -> 2019, garbage (and numbers too big to be a tag) -> default."""
     if value is None:
         return default
     if isinstance(value, bool):
         return int(value)
     if isinstance(value, int):
-        return value
+        return value if abs(value) < 2**31 else default
     m = re.match(r"\s*(\d+)", str(value))
-    return int(m.group(1)) if m else default
+    return int(m.group(1)) if m and len(m.group(1)) < 10 else default
 
 
 def parse_bool(value, default: bool = False) -> bool:
